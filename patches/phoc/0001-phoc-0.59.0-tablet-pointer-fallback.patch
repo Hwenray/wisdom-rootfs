@@ -1,0 +1,292 @@
+diff --git a/src/cursor.c b/src/cursor.c
+index 3e509ae..a30987c 100644
+--- a/src/cursor.c
++++ b/src/cursor.c
+@@ -1760,28 +1760,18 @@ handle_touch_frame (struct wl_listener *listener, void *data)
+ }
+ 
+ 
+-void
+-phoc_cursor_handle_tool_axis (PhocCursor                        *self,
+-                              struct wlr_tablet_tool_axis_event *event)
++static void
++phoc_cursor_tool_warp (PhocCursor        *self,
++                       struct wlr_tablet *tablet,
++                       double             x,
++                       double             y,
++                       uint32_t           time_msec)
+ {
+-  double x = NAN, y = NAN;
+-
+-  if ((event->updated_axes & WLR_TABLET_TOOL_AXIS_X) &&
+-      (event->updated_axes & WLR_TABLET_TOOL_AXIS_Y)) {
+-    x = event->x;
+-    y = event->y;
+-  } else if ((event->updated_axes & WLR_TABLET_TOOL_AXIS_X)) {
+-    x = event->x;
+-  } else if ((event->updated_axes & WLR_TABLET_TOOL_AXIS_Y)) {
+-    y = event->y;
+-  }
+-
+   double lx, ly;
+ 
+-  wlr_cursor_absolute_to_layout_coords (self->cursor, &event->tablet->base,
++  wlr_cursor_absolute_to_layout_coords (self->cursor, &tablet->base,
+                                         x, y, &lx, &ly);
+ 
+-
+   if (self->pointer_view) {
+     PhocView *view = self->pointer_view->view;
+ 
+@@ -1792,10 +1782,37 @@ phoc_cursor_handle_tool_axis (PhocCursor                        *self,
+     }
+   }
+ 
+-  wlr_cursor_warp_closest (self->cursor, &event->tablet->base, lx, ly);
+-  phoc_cursor_update_position (self, event->time_msec);
++  wlr_cursor_warp_closest (self->cursor, &tablet->base, lx, ly);
++  phoc_cursor_update_position (self, time_msec);
+ }
+ 
++
++void
++phoc_cursor_handle_tool_axis (PhocCursor                        *self,
++                              struct wlr_tablet_tool_axis_event *event)
++{
++  double x = NAN, y = NAN;
++
++  if (event->updated_axes & WLR_TABLET_TOOL_AXIS_X)
++    x = event->x;
++  if (event->updated_axes & WLR_TABLET_TOOL_AXIS_Y)
++    y = event->y;
++
++  phoc_cursor_tool_warp (self, event->tablet, x, y, event->time_msec);
++}
++
++
++void
++phoc_cursor_handle_tool_position (PhocCursor        *self,
++                                  struct wlr_tablet *tablet,
++                                  double             x,
++                                  double             y,
++                                  uint32_t           time_msec)
++{
++  phoc_cursor_tool_warp (self, tablet, x, y, time_msec);
++}
++
++
+ void
+ phoc_cursor_handle_tool_tip (PhocCursor                       *self,
+                              struct wlr_tablet_tool_tip_event *event)
+@@ -1806,6 +1823,17 @@ phoc_cursor_handle_tool_tip (PhocCursor                       *self,
+ }
+ 
+ 
++void
++phoc_cursor_handle_tool_button (PhocCursor                          *self,
++                                struct wlr_tablet_tool_button_event *event,
++                                uint32_t                             button)
++{
++  phoc_cursor_press_button (self, &event->tablet->base,
++                            event->time_msec, button, event->state, self->cursor->x,
++                            self->cursor->y);
++}
++
++
+ void
+ phoc_cursor_handle_focus_change (PhocCursor                                 *self,
+                                  struct wlr_seat_pointer_focus_change_event *event)
+diff --git a/src/cursor.h b/src/cursor.h
+index 9ec122c..f15876d 100644
+--- a/src/cursor.h
++++ b/src/cursor.h
+@@ -110,6 +110,14 @@ void        phoc_cursor_handle_tool_axis (PhocCursor
+                                           struct wlr_tablet_tool_axis_event              *event);
+ void        phoc_cursor_handle_tool_tip (PhocCursor                                      *self,
+                                          struct wlr_tablet_tool_tip_event                *event);
++void        phoc_cursor_handle_tool_position (PhocCursor                                 *self,
++                                               struct wlr_tablet                          *tablet,
++                                               double                                      x,
++                                               double                                      y,
++                                               uint32_t                                    time_msec);
++void        phoc_cursor_handle_tool_button (PhocCursor                                    *self,
++                                            struct wlr_tablet_tool_button_event           *event,
++                                            uint32_t                                       button);
+ void        phoc_cursor_handle_focus_change (PhocCursor                                  *self,
+                                              struct wlr_seat_pointer_focus_change_event  *event);
+ void        phoc_cursor_update_position (PhocCursor                                      *self,
+diff --git a/src/seat.c b/src/seat.c
+index c0e2ac1..43f7db3 100644
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -33,6 +33,7 @@
+ #include <wlr/types/wlr_xcursor_manager.h>
+ 
+ #include <libinput.h>
++#include <linux/input-event-codes.h>
+ #include <time.h>
+ 
+ enum {
+@@ -257,7 +258,7 @@ handle_touch_motion (struct wl_listener *listener, void *data)
+ }
+ 
+ 
+-static void
++static bool
+ handle_tablet_tool_position (PhocCursor             *cursor,
+                              PhocTablet             *tablet,
+                              struct wlr_tablet_tool *wlr_tool,
+@@ -272,7 +273,7 @@ handle_tablet_tool_position (PhocCursor             *cursor,
+   struct wlr_input_device *device = phoc_input_device_get_device (PHOC_INPUT_DEVICE (tablet));
+ 
+   if (!change_x && !change_y)
+-    return;
++    return false;
+ 
+   switch (wlr_tool->type) {
+   case WLR_TABLET_TOOL_TYPE_MOUSE:
+@@ -292,20 +293,39 @@ handle_tablet_tool_position (PhocCursor             *cursor,
+                                                              NULL);
+   PhocTabletTool *tool = wlr_tool->data;
+ 
+-  if (!surface) {
+-    wlr_tablet_v2_tablet_tool_notify_proximity_out (tool->tablet_v2_tool);
+-    /* XXX: TODO: Fallback pointer semantics */
+-    return;
+-  }
+-
+-  if (!wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2)) {
++  if (!surface || !wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2)) {
+     wlr_tablet_v2_tablet_tool_notify_proximity_out (tool->tablet_v2_tool);
+-    /* XXX: TODO: Fallback pointer semantics */
+-    return;
++    return false;
+   }
+ 
+   wlr_tablet_v2_tablet_tool_notify_proximity_in (tool->tablet_v2_tool, tablet->tablet_v2, surface);
+   wlr_tablet_v2_tablet_tool_notify_motion (tool->tablet_v2_tool, sx, sy);
++  return true;
++}
++
++
++/*
++ * Whether the pen currently points at a surface that does not implement the
++ * tablet protocol. In that case we fall back to regular pointer semantics so
++ * the pen still moves the pointer and the tip/side button act as pointer
++ * buttons, like on other tablets.
++ */
++static bool
++tablet_tool_uses_pointer_fallback (PhocCursor *cursor, PhocTablet *tablet)
++{
++  PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
++  struct wlr_surface *surface;
++
++  surface = phoc_desktop_wlr_surface_at (desktop,
++                                         cursor->cursor->x,
++                                         cursor->cursor->y,
++                                         NULL,
++                                         NULL,
++                                         NULL);
++  if (!surface)
++    return false;
++
++  return !wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2);
+ }
+ 
+ 
+@@ -325,10 +345,16 @@ handle_tool_axis (struct wl_listener *listener, void *data)
+    * We need to handle them ourselves, not pass it into the cursor
+    * without any consideration
+    */
+-  handle_tablet_tool_position (cursor, event->tablet->base.data, event->tool,
+-                               event->updated_axes & WLR_TABLET_TOOL_AXIS_X,
+-                               event->updated_axes & WLR_TABLET_TOOL_AXIS_Y,
+-                               event->x, event->y, event->dx, event->dy);
++  bool tablet_v2 = handle_tablet_tool_position (cursor, event->tablet->base.data, event->tool,
++                                                event->updated_axes & WLR_TABLET_TOOL_AXIS_X,
++                                                event->updated_axes & WLR_TABLET_TOOL_AXIS_Y,
++                                                event->x, event->y, event->dx, event->dy);
++
++  /* Fallback to pointer semantics for clients that don't implement tablet v2 */
++  if (!tablet_v2 &&
++      event->tool->type != WLR_TABLET_TOOL_TYPE_MOUSE &&
++      (event->updated_axes & (WLR_TABLET_TOOL_AXIS_X | WLR_TABLET_TOOL_AXIS_Y)))
++    phoc_cursor_handle_tool_axis (cursor, event);
+ 
+   if (event->updated_axes & WLR_TABLET_TOOL_AXIS_PRESSURE)
+     wlr_tablet_v2_tablet_tool_notify_pressure (tool->tablet_v2_tool, event->pressure);
+@@ -368,7 +394,9 @@ handle_tool_tip (struct wl_listener *listener, void *data)
+   struct wlr_tablet_tool_tip_event *event = data;
+   PhocTabletTool *tool = event->tool->data;
+ 
+-  if (event->state == WLR_TABLET_TOOL_TIP_DOWN) {
++  if (tablet_tool_uses_pointer_fallback (cursor, event->tablet->base.data)) {
++    phoc_cursor_handle_tool_tip (cursor, event);
++  } else if (event->state == WLR_TABLET_TOOL_TIP_DOWN) {
+     wlr_tablet_v2_tablet_tool_notify_down (tool->tablet_v2_tool);
+     wlr_tablet_tool_v2_start_implicit_grab (tool->tablet_v2_tool);
+   } else {
+@@ -386,9 +414,37 @@ handle_tool_button (struct wl_listener *listener, void *data)
+   struct wlr_tablet_tool_button_event *event = data;
+   PhocTabletTool *tool = event->tool->data;
+ 
+-  wlr_tablet_v2_tablet_tool_notify_button (tool->tablet_v2_tool,
+-                                           (enum zwp_tablet_pad_v2_button_state)event->button,
+-                                           (enum zwp_tablet_pad_v2_button_state)event->state);
++  if (tablet_tool_uses_pointer_fallback (cursor, event->tablet->base.data)) {
++    uint32_t button;
++
++    switch (event->button) {
++    case BTN_STYLUS:
++      button = BTN_RIGHT;
++      break;
++    case BTN_STYLUS2:
++      button = BTN_MIDDLE;
++      break;
++    default:
++      button = event->button;
++      break;
++    }
++    phoc_cursor_handle_tool_button (cursor, event, button);
++  } else {
++    uint32_t button = event->button;
++
++    /*
++     * A pen with a single side button reports BTN_STYLUS. Tablet clients
++     * such as GTK map that to a middle click, which is not useful on a
++     * touch tablet. Send it as BTN_STYLUS2 instead so it becomes the
++     * secondary (right) click, matching the Android convention.
++     */
++    if (button == BTN_STYLUS)
++      button = BTN_STYLUS2;
++
++    wlr_tablet_v2_tablet_tool_notify_button (tool->tablet_v2_tool,
++                                             (enum zwp_tablet_pad_v2_button_state)button,
++                                             (enum zwp_tablet_pad_v2_button_state)event->state);
++  }
+ 
+   phoc_seat_notify_activity (cursor->seat);
+ }
+@@ -418,12 +474,16 @@ handle_tool_proximity (struct wl_listener *listener, void *data)
+     return;
+   }
+ 
+-  handle_tablet_tool_position (cursor,
+-                               event->tablet->base.data,
+-                               event->tool,
+-                               true, true,
+-                               event->x, event->y,
+-                               0, 0);
++  bool tablet_v2 = handle_tablet_tool_position (cursor,
++                                                event->tablet->base.data,
++                                                event->tool,
++                                                true, true,
++                                                event->x, event->y,
++                                                0, 0);
++  if (!tablet_v2 && event->tool->type != WLR_TABLET_TOOL_TYPE_MOUSE)
++    phoc_cursor_handle_tool_position (cursor, event->tablet,
++                                      event->x, event->y,
++                                      event->time_msec);
+ }
+ 
+ 

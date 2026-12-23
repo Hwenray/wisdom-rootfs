@@ -1,5 +1,6 @@
 chatty
 fractal
+gnome-backgrounds
 gnome-calculator
 gnome-calendar
 gnome-calls
@@ -11,6 +12,7 @@ gnome-contacts
 gnome-control-center
 gnome-disk-utility
 gnome-font-viewer
+gnome-keyring
 gnome-logs
 gnome-maps
 gnome-music
@@ -29,8 +31,11 @@ lightdm-gtk-greeter
 loupe
 onboard
 orca
+packagekit
 papers
 phosh
 phosh-mobile-settings
 phosh-tour
+power-profiles-daemon
+rtkit
 seahorse

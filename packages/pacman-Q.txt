@@ -19,16 +19,21 @@ argon2 20190702-7
 at-spi2-core 2.62.2-1
 attr 2.6.0-1
 audit 4.2.2-1
+autoconf 2.73-1
+automake 1.20-1
 avahi 1:0.9rc5-2
 base 3-3
+base-devel 1-2
 bash 5.3.20-1
 binutils 2.46+r70+g155188ea10a7-1
+bison 3.8.2-8
 blueman 2.4.6-2
 bluez 5.88-1
 bluez-libs 5.88-1
 bluez-obex 5.88-1
 bluez-utils 5.88-1
 bolt 0.9.11-3
+boost-libs 1.92.0-2
 botan 3.14.1-1
 brltty 6.9.1-3
 brotli 1.2.1-1
@@ -52,6 +57,7 @@ colord 1.4.8-2
 colord-gtk-common 0.3.1-1
 colord-gtk4 0.3.1-1
 coreutils 9.12-3
+cpio 2.15-3
 cracklib 2.10.4-1
 cryptsetup 2.8.9-1
 cups-pk-helper 0.2.7-2
@@ -64,6 +70,7 @@ dbus-broker-units 37-3
 dbus-glib 0.116-1
 dbus-units 37-3
 dconf 51.0-1
+debugedit 5.4-1
 default-cursors 3-1
 desktop-file-utils 0.29-1
 device-mapper 2.03.44-1
@@ -78,6 +85,7 @@ editorconfig-core-c 0.12.11-1
 egl-wayland 4:1.1.24-1
 eglexternalplatform 1.2.1-1
 elementary-icon-theme 9.0.0-1
+elfutils 0.197-1
 enchant 2.8.22-1
 espeak-ng 1.52.0-1
 evince 1:48.7-1
@@ -90,6 +98,7 @@ exo 4.20.0-2
 expat 2.11.0-1
 faac 2.1-1
 faad2 2.11.4-1
+fakeroot 2:1.37.2-1
 fastfetch 2.73.1-1
 feedbackd 0.8.9-2
 ffmpeg 2:9.1-4
@@ -99,6 +108,7 @@ filesystem 2025.10.12-1
 findutils 4.11.0-1
 firefox 162.0.2-1
 flac 1.5.0-1
+flex 2.7.20-1
 fluidsynth 2.6.4-1
 folks 0.15.12-2
 fontconfig 2:2.18.4-1
@@ -111,10 +121,14 @@ fuse-common 3.18.3-1
 fuse3 3.18.3-1
 garcon 4.20.0-2
 gawk 5.4.2-1
+gc 8.2.12-1
+gcc 16.1.1+r12+g301eb08fa2c5-1
 gcc-libs 16.1.1+r12+g301eb08fa2c5-1
 gcr 3.41.2-2
 gcr-4 4.4.1-1
 gd 2.3.3-9
+gdb 18.1-5
+gdb-common 18.1-5
 gdbm 1.26-2
 gdk-pixbuf2 2.44.8-1
 geoclue 2.8.2-2
@@ -124,9 +138,11 @@ gexiv2 0.16.2-2
 gexiv2-common 0.16.2-2
 ghostscript 10.08.1-1
 giflib 6.1.3-2
+git 2.98.0-1
 gjs 2:1.90.2-1
 glib-networking 1:2.90.1-1
 glib2 2.90.2-1
+glib2-devel 2.90.2-1
 glibc 2.43+r22+g8362e8ce10b2-2
 glibmm-2.68 2.90.0-1
 glslang 1:1.4.370.0-1
@@ -136,6 +152,7 @@ glycin-gtk4 2.2.6-2
 gmp 6.3.0-3
 gnome-app-list 2026.08-1
 gnome-autoar 0.5.2-1
+gnome-backgrounds 51.0.1-1
 gnome-bluetooth-3.0 47.2-1
 gnome-calculator 51.1-1
 gnome-calendar 51.0-2
@@ -153,6 +170,7 @@ gnome-desktop-common 1:51.0-1
 gnome-disk-utility 46.1-3
 gnome-font-viewer 50.0-1
 gnome-keybindings 51.2.1-1
+gnome-keyring 1:51.1-1
 gnome-logs 50.0-2
 gnome-maps 51.3-1
 gnome-music 1:51.0-3
@@ -186,6 +204,7 @@ grep 3.12-2
 grilo 0.3.19-2
 grilo-plugins 1:0.3.18-3
 grim 1.5.0-2
+groff 1.24.2-1
 gsettings-desktop-schemas 51.0-1
 gsettings-system-schemas 51.0-1
 gsfonts 20200910-6
@@ -212,6 +231,7 @@ gtkmm-4.0 4.24.0-1
 gtksourceview4 4.8.4-2
 gtksourceview5 5.22.1-1
 gts 0.7.6.121130-5
+guile 3.0.12-1
 gupnp 1:1.6.10-1
 gupnp-dlna 0.12.0-5
 gupnp-igd 1.6.0-2
@@ -366,6 +386,7 @@ libimobiledevice-glue 1.3.2-1
 libinih 62-2
 libinput 1.33.1-1
 libiptcdata 1.0.5-5
+libisl 0.28-1
 libisofs 1.5.8.2-2
 libjpeg-turbo 3.2.1-1
 libjxl 0.13.0-1
@@ -422,6 +443,7 @@ libolm 3.2.16-7
 libopenmpt 0.8.10-1
 libosinfo 1.12.0-3
 libp11-kit 0.26.6-1
+libpackagekit-glib 1.4.1-1
 libpaper 2.2.8-1
 libpcap 1.11.1-1
 libpciaccess 0.19.1-1
@@ -571,12 +593,15 @@ lua54 5.4.9-1
 lv2 1.18.10-2
 lz4 1:1.11.1-1
 lzo 2.10-5
+m4 1.4.21-2
 mailcap 2.1.54-3
+make 4.4.1-3
 mbedtls3 3.6.8-1
 md4c 0.6.0-2
 mdadm 4.6-2
 mesa 1:26.3.3-1
 mesa-utils 9.0.0-7
+meson 1.13.1-1
 ministream 0.99.1-1
 minizip 1:1.4-1
 mjpegtools 2.2.1-4
@@ -600,6 +625,7 @@ nettle 4.0-1
 network-manager-applet 1.36.0-2
 networkmanager 1.58.1-3
 nftables 1:1.1.7-3
+ninja 1.13.2-3
 nm-connection-editor 1.36.0-2
 noto-fonts 1:2026.12.01-1
 noto-fonts-cjk 20240730-1
@@ -625,6 +651,7 @@ orc 0.4.44-1
 orca 51.2-1
 osinfo-db 20260812-1
 p11-kit 0.26.6-1
+packagekit 1.4.1-1
 pacman 7.1.0.r9.g54d9411-4
 pacman-mirrorlist 20261124-2
 pam 1.7.4-1
@@ -635,6 +662,7 @@ papers 51.1-1
 papirus-icon-theme 20260801-1
 parole 4.20.0-1
 parted 3.8-1
+patch 2.8.1-1
 pavucontrol 1:6.2-2
 pcaudiolib 1.3-1
 pciutils 3.15.0-1
@@ -642,6 +670,9 @@ pcre 8.45-5
 pcre2 10.50-1
 pcsclite 2.5.5-1
 perl 5.44.0-1
+perl-error 0.17032-1
+perl-mailtools 2.22-3
+perl-timedate 2.40-1
 phoc 0.59.0-2
 phodav 3.2-1
 phosh 0.59.0-1
@@ -653,6 +684,7 @@ pipewire-alsa 1:1.6.12-1
 pipewire-audio 1:1.6.12-1
 pipewire-pulse 1:1.6.12-1
 pixman 0.46.4-1.1
+pkgconf 3.0.11-1
 polkit 128-2
 polkit-gnome 0.105-12
 poppler 26.12.0-1
@@ -660,6 +692,7 @@ poppler-data 0.4.12-2
 poppler-glib 26.12.0-1
 popt 1.19-2
 portaudio 1:19.7.0-4
+power-profiles-daemon 0.30-1
 procps-ng 4.0.8-1
 protobuf 37.1-1
 protobuf-c 1.5.2-18
@@ -671,9 +704,11 @@ python-cairo 1.29.2-1
 python-dasbus 1.7-5
 python-dbus 1.5.1-1
 python-gobject 3.58.2-1
+python-packaging 26.4-1
 python-psutil 7.2.2-1
 python-pyxdg 0.28-8
 python-setproctitle 1.3.8-1
+python-tqdm 4.70.2-1
 python-typing_extensions 4.16.0-1
 qrcodegen-cmake 1.8.0-5
 qrencode 4.1.1-4
@@ -686,6 +721,7 @@ raptor 2.0.16-9
 rav1e 0.8.1-3
 readline 8.3.6-1
 ristretto 0.14.0-1
+rtkit 0.14-2
 rtmpdump 1:2.6-2
 rubberband 4.0.0-2
 sbc 2.2-1
@@ -709,6 +745,7 @@ sofia-sip 1.13.20-1
 sord 0.16.22-1
 sound-theme-freedesktop 0.8-6
 soundtouch 2.4.1-1
+source-highlight 3.1.9-19
 spandsp 3.1.2-1
 speech-dispatcher 0.12.1-3
 speex 1.2.1-3
@@ -732,6 +769,7 @@ tar 1.35-5
 tdb 1.4.16-1
 tecla 51.0-1
 tevent 1:0.17.4-2
+texinfo 7.3-3
 thunar 4.20.11-1
 thunar-archive-plugin 0.6.0-1
 thunar-media-tags-plugin 0.6.0-1
@@ -763,9 +801,12 @@ volume_key 0.3.12-12
 vte-common 0.84.2-1
 vte3 0.84.2-1
 vte4 0.84.2-1
+vulkan-headers 1:1.4.370.0-1
 vulkan-icd-loader 1.4.370.0-1
 wavpack 5.9.0-1
 wayland 1.26.0-1
+wayland-protocols 1.50-1
+wayland-utils 1.3.0-1
 webkit2gtk-4.1 2.54.5-1
 webkitgtk-6.0 2.54.5-1
 webrtc-audio-processing-1 1.3-6
@@ -864,6 +905,7 @@ zint 2.16.0-2
 zip 3.0-14
 zix 0.8.2-1
 zlib 1:1.4-1
+zlib-ng 2.3.3-1
 zstd 1.6.0-1
 zvbi 0.2.46-1
 zxing-cpp 3.2.2-1

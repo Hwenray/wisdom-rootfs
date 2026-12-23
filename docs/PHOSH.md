@@ -13,7 +13,9 @@ gnome-calendar, gnome-text-editor, gnome-calculator, gnome-characters,
 gnome-connections, gnome-software, gnome-usage, loupe, papers, fractal,
 seahorse, orca, gnome-notes, gnome-music, gnome-sound-recorder,
 gnome-font-viewer, gnome-system-monitor, gnome-logs, gnome-disk-utility,
-gnome-screenshot, gnome-console, phosh-mobile-settings, phosh-tour.
+gnome-screenshot, gnome-console, phosh-mobile-settings, phosh-tour, plus the
+support packages gnome-backgrounds, gnome-keyring, packagekit,
+power-profiles-daemon and rtkit.
 
 ## What is needed
 
@@ -35,6 +37,19 @@ gnome-screenshot, gnome-console, phosh-mobile-settings, phosh-tour.
   `Phosh:GNOME` and the autostart file says `OnlyShowIn=GNOME;Unity;MATE;`.
   It crashes in GTK3 (SIGSEGV), so `/etc/xdg/autostart/onboard-autostart.desktop`
   gets `Hidden=true`; squeekboard is the on-screen keyboard in Phosh.
+- `gnome-backgrounds` (the default `adwaita-l.jxl` / `blobs-d.svg` are
+  referenced by gsettings), `rtkit` (RTKit errors in pipewire/wireplumber and
+  xdg-desktop-portal), `gnome-keyring` (secrets for Chatty etc.) and
+  `packagekit` belong to the image. `power-profiles-daemon` is installed for
+  the quick-settings power mode, although on this kernel its platform driver
+  is only the placeholder and the mode has no effect yet.
+- `gnome-software` on Arch is built without the PackageKit plugin and loads
+  the flatpak and fwupd plugins dynamically; without `flatpak` / `fwupd`
+  installed it logs missing `libflatpak.so.0` / `libfwupd.so.3` and has no
+  app source. It is not usable as a package installer in this image.
+- `gnome-calls` runs without a modem (the P200 has none) and logs
+  `Cannot add contacts`; it uses about 70 MB. Chatty is useful (Matrix/XMPP
+  even without SMS/MMS) and is left enabled.
 
 ## Known issues and workarounds
 
@@ -63,6 +78,47 @@ gnome-screenshot, gnome-console, phosh-mobile-settings, phosh-tour.
   `14860000.display-controller` (exynos-dpu, card1). Phoc/Panfrost renders,
   exynos-dpu drives DSI-1. The X11 fallback uses the `modesetting` driver
   with `PrimaryGPU` for this reason.
+
+## Network and power
+
+- NetworkManager manages `wlan0`; `systemd-networkd` is not used. Disable
+  `systemd-networkd.service`, `systemd-networkd.socket`,
+  `systemd-networkd-wait-online.service`, `systemd-networkd-varlink.socket`,
+  `systemd-networkd-varlink-metrics.socket` and
+  `systemd-networkd-resolve-hook.socket`; otherwise the failed networkd
+  `wait-online` job sits in `network-online.target` and wastes boot time.
+  `systemd-resolved` stays enabled.
+- The kernel has no suspend (`/sys/power/state` is just `disk`). Set
+  `sleep-inactive-ac-type` and `sleep-inactive-battery-type` to `nothing`
+  (org.gnome.settings-daemon.plugins.power), otherwise gsd-power tries a
+  suspend every idle period and logs `Sleep verb 'suspend' is disabled`.
+  Keep `mobi.phosh.shell enable-suspend` false as well.
+
+## S-Pen (Wacom W9019) on Phosh
+
+- The kernel driver reports a tablet tool (`BTN_TOOL_PEN`/`RUBBER`,
+  `BTN_TOUCH`, `BTN_STYLUS`) and Phoc exposes it through
+  `zwp_tablet_manager_v2`. Apps that bind that protocol (GTK3/GTK4 do) get
+  pen motion, pressure and the side button natively.
+- In phoc 0.59.0 `seat.c` the tablet path only sent tablet-v2 events; on a
+  surface that does not accept tablet-v2 it emitted `proximity_out` and
+  returned (with a `XXX: TODO: Fallback pointer semantics` comment), so the
+  pen could not drive normal apps. wlroots 0.20.2 already contains the
+  cursor warp/click helpers, so the fix is a small phoc patch
+  (`patches/phoc/0001-phoc-0.59.0-tablet-pointer-fallback.patch`):
+  - `handle_tablet_tool_position` now returns whether the surface accepted
+    tablet-v2; if not, `seat.c` calls `phoc_cursor_handle_tool_axis` /
+    `phoc_cursor_handle_tool_tip` / `phoc_cursor_handle_tool_button` so the
+    tool warps the pointer, clicks `BTN_LEFT` on tip and moves on proximity.
+  - The side button is reported as `BTN_STYLUS2` (GTK maps `BTN_STYLUS` to
+    the middle button, `BTN_STYLUS2` to the right/secondary button).
+- Build and install with `scripts/build-phoc.sh` (clones phoc 0.59.0, applies
+  the patch, patches wlroots 0.20.2's libinput `switch.c` for the newer
+  libinput, builds with meson/ninja and installs to `/usr/lib/wisdom/phoc`
+  with a wrapper at `/usr/bin/phoc`). The distro phoc is backed up as
+  `phoc.orig`. Restart the session with `systemctl restart lightdm`.
+- /tmp is tmpfs on this image, so the build tree is gone after a reboot; the
+  script clones and rebuilds from scratch again.
 
 ## Bring-up tricks
 

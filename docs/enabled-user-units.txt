@@ -1,0 +1,7 @@
+gnome-keyring-daemon.socket
+p11-kit-server.socket
+pipewire.socket
+pipewire-pulse.socket
+speech-dispatcher.socket
+wireplumber.service
+xdg-user-dirs.service

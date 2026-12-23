@@ -26,6 +26,10 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
 - `packages/gnome.txt` — the GNOME/Phosh part of `pacman-Qqe.txt`.
 - `apply.sh` — applies the files and the group/service changes to a running
   Arch Linux ARM rootfs (also works via `chroot`).
+- `patches/phoc/` — the phoc 0.59.0 tablet pointer fallback patch (S-Pen on
+  surfaces without zwp_tablet_manager_v2, side button as secondary click).
+- `scripts/build-phoc.sh` — builds the patched phoc and installs it to
+  `/usr/lib/wisdom/phoc` with a wrapper at `/usr/bin/phoc`.
 - `docs/PHOSH.md` — what Phosh needs and the bugs worked around.
 - `docs/KDE.md` — KDE Plasma image notes.
 - `docs/enabled-units.txt`, `docs/dmrc-alarm` — reference snapshots from the
@@ -53,7 +57,9 @@ The tablet's rootfs is **Arch Linux ARM (aarch64)**. From scratch:
 4. Run `./apply.sh` inside the rootfs as root. This adds the `autologin`
    group, the cairo GSK renderer, the zram swap unit, the modified onboard
    autostart and enables the services.
-5. For a serial root shell on `ttyGS0`, run `./apply.sh --usb-shell`
+5. For the S-Pen pointer fallback on Phosh, build and install the patched
+   phoc: `scripts/build-phoc.sh` (see `docs/PHOSH.md`).
+6. For a serial root shell on `ttyGS0`, run `./apply.sh --usb-shell`
    (creates `/etc/wisdom/usb-root-shell`; delete the file to turn it off).
 
 Then install the boot image from wisdom-linux as described in that

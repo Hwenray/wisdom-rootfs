@@ -48,6 +48,16 @@ if [ -f /etc/systemd/system/wisdom-usb-role.service ]; then
 	systemctl enable wisdom-usb-role.service >/dev/null 2>&1 || true
 fi
 
+# NetworkManager owns wlan0. Keep the networkd stack disabled so its failed
+# wait-online job does not sit in network-online.target.
+for u in systemd-networkd.service systemd-networkd.socket \
+	systemd-networkd-wait-online.service \
+	systemd-networkd-varlink.socket \
+	systemd-networkd-varlink-metrics.socket \
+	systemd-networkd-resolve-hook.socket; do
+	systemctl disable "$u" >/dev/null 2>&1 || true
+done
+
 if [ "${1:-}" = "--usb-shell" ]; then
 	install -d /etc/wisdom
 	: > /etc/wisdom/usb-root-shell

@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Build phoc 0.59.0 with the tablet pointer fallback and install it under
+# /usr/lib/wisdom/phoc. /usr/bin/phoc is replaced by a small wrapper that
+# puts the bundled wlroots library on LD_LIBRARY_PATH.
+#
+# The patch adds a wl_pointer fallback for tablet tools on surfaces that do
+# not bind zwp_tablet_manager_v2 (Phoc had the TODO, wlroots 0.20.2 already
+# has the warp helpers) and turns the Wacom side button into the secondary
+# pointer button, which GTK maps to GDK_BUTTON_SECONDARY (right click).
+#
+# Needs: git, meson, ninja, gcc, pkg-config, glib2-devel and the phoc runtime
+# dependencies (glib2 gio glesv2 gnome-desktop libinput libdrm pixman wayland
+# wayland-protocols xkbcommon gmobile). Run as root on the tablet.
+#
+# Usage: scripts/build-phoc.sh [build-dir] [source-dir]
+
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+b=${1:-/tmp/phoc-build}
+s=${2:-/tmp/phoc-src}
+v=0.59.0
+dst=/usr/lib/wisdom/phoc
+
+if [ ! -d "$s/.git" ]; then
+	git clone --depth 1 --branch "$v" \
+		https://gitlab.gnome.org/World/Phosh/phoc.git "$s"
+fi
+if [ ! -f "$s/.wisdom-patched" ]; then
+	patch -d "$s" -p1 \
+		< "$here/../patches/phoc/0001-phoc-0.59.0-tablet-pointer-fallback.patch"
+	: > "$s/.wisdom-patched"
+fi
+
+if [ ! -f "$b/build.ninja" ]; then
+	meson setup "$b" "$s" -Dtests=false
+fi
+
+# wlroots 0.20.2 predates libinput's CAMERA_LENS_COVER switch value. A newer
+# libinput makes the wlroots build fail on -Werror=switch. The wlroots wrap
+# is fetched by meson, so this is done after `meson setup`.
+sw=$(find "$s/subprojects" -path '*/backend/libinput/switch.c' 2>/dev/null |
+	head -n 1)
+if [ -n "$sw" ] && ! grep -q CAMERA_LENS_COVER "$sw"; then
+	sed -i '/case LIBINPUT_SWITCH_KEYPAD_SLIDE:/a\	case LIBINPUT_SWITCH_CAMERA_LENS_COVER: return false;' "$sw"
+fi
+
+ninja -C "$b"
+
+install -d "$dst"
+if ! head -n 3 /usr/bin/phoc 2>/dev/null | grep -q wisdom/phoc; then
+	install -m 755 /usr/bin/phoc "$dst/phoc.orig"
+fi
+install -m 755 "$b/src/phoc" "$dst/phoc"
+lib=$(find "$b/subprojects" -name 'libwlroots-*.so' | head -n 1)
+if [ -z "$lib" ]; then
+	echo "libwlroots not found in $b/subprojects" >&2
+	exit 1
+fi
+install -m 644 "$lib" "$dst/"
+
+cat > /usr/bin/phoc <<'EOF'
+#!/bin/sh
+export LD_LIBRARY_PATH=/usr/lib/wisdom/phoc${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+exec /usr/lib/wisdom/phoc/phoc "$@"
+EOF
+chmod 755 /usr/bin/phoc
+echo "phoc installed; restart the session (systemctl restart lightdm) to use it."
