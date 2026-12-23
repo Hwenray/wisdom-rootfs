@@ -50,6 +50,10 @@ power-profiles-daemon and rtkit.
 - `gnome-calls` runs without a modem (the P200 has none) and logs
   `Cannot add contacts`; it uses about 70 MB. Chatty is useful (Matrix/XMPP
   even without SMS/MMS) and is left enabled.
+- `avahi-daemon` is enabled. Without it geoclue logs
+  `Failed to connect to avahi service: Daemon 不在运行` and mDNS discovery
+  does not work. systemd-resolved's own mDNS responder and NetworkManager's
+  mDNS plugin also run; avahi warns about the duplicate stack at start.
 
 ## Known issues and workarounds
 

@@ -38,7 +38,7 @@ install -m 644 "$here/files/etc/X11/xorg.conf.d/11-wisdom-fallback.conf" \
 install -m 644 "$here/files/etc/xdg/autostart/onboard-autostart.desktop" \
 	/etc/xdg/autostart/onboard-autostart.desktop
 
-for u in NetworkManager lightdm sshd bluetooth zram-swap; do
+for u in NetworkManager lightdm sshd bluetooth zram-swap avahi-daemon; do
 	[ -f "/etc/systemd/system/$u.service" ] ||
 		[ -f "/usr/lib/systemd/system/$u.service" ] ||
 		continue
