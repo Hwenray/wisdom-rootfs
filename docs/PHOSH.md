@@ -126,30 +126,91 @@ wayland-utils).
     tool warps the pointer, clicks `BTN_LEFT` on tip and moves on proximity.
   - The side button is reported as `BTN_STYLUS2` (GTK maps `BTN_STYLUS` to
     the middle button, `BTN_STYLUS2` to the right/secondary button).
-- Build and install with `scripts/build-phoc.sh` (clones phoc 0.59.0, applies
-  the patch, patches wlroots 0.20.2's libinput `switch.c` for the newer
-  libinput, builds with meson/ninja and installs to `/usr/lib/wisdom/phoc`
-  with a wrapper at `/usr/bin/phoc`). The distro phoc is backed up as
-  `phoc.orig`. Restart the session with `systemctl restart lightdm`.
+- Build and install with `scripts/build-phoc.sh` (clones the `v0.59.0` tag,
+  applies the patch, patches wlroots 0.20.2's libinput `switch.c` for the
+  newer libinput, builds with meson/ninja and installs to
+  `/usr/lib/wisdom/phoc` with a wrapper at `/usr/bin/phoc`). The distro phoc
+  is backed up as `phoc.orig`. Restart the session with
+  `systemctl restart lightdm`.
+- The same patch also drops a second touch-down for a touch id that is
+  already tracked. The Zinitix panel can deliver the same slot down twice;
+  the old `phoc_cursor_add_touch_point` only logged
+  `Touch point N already tracked, ignoring`, leaked the new point and still
+  forwarded the second `wl_touch.down`, so toolkits saw two starts for one
+  finger.
+- The kernel driver now implements the Samsung hover/tool state machine
+  (first hover packet only sets `BTN_TOOL_PEN`/`RUBBER`, a soft-key press
+  releases the pen first, release clears pressure/distance and the tool
+  without the early return). Without it a hover reported coordinates and
+  pressure, which the user saw as a phantom touch point at a different spot
+  from the pen landing. See `wisdom-linux` `docs/P200.md`.
 - /tmp is tmpfs on this image, so the build tree is gone after a reboot; the
   script clones and rebuilds from scratch again.
+
+## Home bar, overview and on-screen keyboard
+
+- **Touch area of the home bar.** The bar that opens the overview is only
+  `PHOSH_HOME_BAR_HEIGHT` (15 px in phosh 0.59.0); the drag gesture must move
+  more than 30 % of the screen height to open. On this 8 inch panel the
+  15 px strip was too small to start the gesture reliably. The phosh patch
+  `patches/phosh/0001-phosh-0.59.0-larger-home-bar.patch` raises the macro
+  and the two `height-request` values in `ui/home.ui` to 30; the visible
+  pill is still the 150x15 CSS background, so only the touch zone grows.
+  Build with `scripts/build-phosh.sh` (tag `v0.59.0`), which installs the
+  result as `/usr/lib/phosh/phosh` and keeps the distro binary as
+  `/usr/lib/phosh/phosh.orig-panfrost`.
+- **Closing the on-screen keyboard.** Long-press the bottom bar (the
+  powerbar pill): phosh's `on_powerbar_pressed` toggles the OSK through
+  `sm.puri.OSK0.SetVisible()`. Verified: the first long-press shows
+  squeekboard, the second hides it. On the command line the same preference
+  is `gdbus call --session --dest sm.puri.OSK0 --object-path /sm/puri/OSK0
+  --method org.freedesktop.DBus.Properties.Get sm.puri.OSK0 Visible`
+  (`sm.puri.OSK0.SetVisible false` to hide). Run it as `alarm` with
+  `XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus`; under `sudo` the
+  bus variables are lost. `SetVisible` is only a preference: a focused text
+  field can raise squeekboard again.
+- The touch coordinate mapping (Xwayland and Wayland) was verified with a
+  uinput virtual touchscreen matching the panel's portrait axes
+  (`RAWX 0..1199`, `RAWY 0..1919`). Xwayland reports the same logical
+  coordinates as pointer events, so touch input itself is not offset.
 
 ## Krita (pen test app)
 
 - Installed from the Arch repos (`krita 6.0.5`, Qt 6, ~212 MB installed);
   this is the quickest way to exercise the S-Pen: pressure, tilt, eraser and
-  the side button (secondary click) all come through tablet-v2.
-- `/usr/local/bin/krita` (installed by `apply.sh`) is a small wrapper that
-  defaults `QT_QPA_PLATFORM=wayland` when a Wayland session is present and
-  falls back to `xcb` otherwise. Qt's Wayland plugin binds
-  `zwp_tablet_manager_v2` natively (`libQt6WaylandClient.so.6`), verified
-  with `WAYLAND_DEBUG=1`: the pen produces
-  `zwp_tablet_tool_v2.proximity_in/motion/down/up/button` and no
-  `wl_pointer` events. Krita launched with the stock environment (XWayland
-  `DISPLAY=:0`) still works but only exercises the phoc pointer fallback.
+  the side button (secondary click) all come through tablet-v2 (Wayland) or
+  XInput2 (XWayland).
+- `/usr/local/bin/krita` (installed by `apply.sh`) prefers Qt's **xcb**
+  platform when an X display is present (`DISPLAY` and
+  `/tmp/.X11-unix/X<n>`), and falls back to Wayland otherwise.
+  - With the native Wayland platform, Panfrost's GL driver does not refresh
+    Krita 6's OpenGL canvas after strokes (strokes are recorded and mark the
+    document modified, but the canvas stays blank), and Krita 6 cannot turn
+    OpenGL off. `MESA: warning: panfrost: Tile size is smaller than AFBC
+    superblock. Rendering may not be correct` is the tell. Under XWayland
+    (`xcb` + hardware GL) strokes render correctly and are fast; via the
+    Wayland fallback the wrapper sets `LIBGL_ALWAYS_SOFTWARE=1` /
+    `GALLIUM_DRIVER=llvmpipe`, which draws but is noticeably slow.
+  - Under XWayland the S-Pen stroke landed at 2/3 of the pointer position
+    (the mouse was correct). Qt's `xcb` plugin maps tablet events from the
+    XInput2 valuators onto the platform screen geometry; with the 1.5x
+    scaled output that is wrong. Setting
+    `QT_XCB_TABLET_LEGACY_COORDINATES=1` makes Qt use the event's own
+    root/event coordinates, which Xwayland already reports consistently with
+    pointer events. The wrapper exports it whenever `QT_QPA_PLATFORM=xcb`.
+    Verified: stroke centroid lands on the pen's physical position
+    (x≈926, y≈644 on a 1920×1200 screen for a pen at 930,650).
+  - XInput2 stylus reports pressure 0..65535 and tilt; `xinput list` shows
+    `xwayland-tablet stylus:55`. The touch device `xwayland-touch:55` needs
+    no such workaround (verified root coordinates 639.99,447.99 for the
+    physical point 959,673).
 - No Python bindings for Qt 6 are installed, so Krita logs `Python cannot
   find the Qt6 bindings.` at start; the C++ app works, scripts do not.
   Install `python-pyqt6` if the scripting plugin is needed.
+- If a `*-autosave.kra` exists next to the opened file, Krita opens a
+  full-screen autosave recovery dialog; on this tablet it reads as a grey
+  screen. Remove the autosave file before automated tests.
 
 ## Bring-up tricks
 

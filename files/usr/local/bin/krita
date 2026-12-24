@@ -1,14 +1,34 @@
 #!/bin/sh
-# Krita wrapper: default to Qt's native Wayland platform so the S-Pen uses
-# zwp_tablet_manager_v2 (pressure, tilt, eraser, side button as secondary
-# click). Qt 6 on XWayland still works, so fall back to xcb when there is no
-# Wayland session.
+# Krita wrapper for the SM-P200.
+#
+# Prefer Qt's xcb platform on XWayland: with the native Wayland platform the
+# Panfrost GL driver does not refresh Krita's OpenGL canvas after strokes
+# (strokes are recorded but never shown), and Krita 6 cannot turn OpenGL off.
+# Under XWayland hardware GL works, and the S-Pen arrives through XInput2 with
+# pressure/tilt.  Fall back to native Wayland only when there is no X display.
 if [ -z "${QT_QPA_PLATFORM:-}" ]; then
-	if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+	xdisp=${DISPLAY#:}
+	xdisp=${xdisp%%.*}
+	if [ -n "${DISPLAY:-}" ] && [ -S "/tmp/.X11-unix/X${xdisp}" ]; then
+		QT_QPA_PLATFORM=xcb
+	elif [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
 		QT_QPA_PLATFORM=wayland
 	else
 		QT_QPA_PLATFORM=xcb
 	fi
 	export QT_QPA_PLATFORM
+fi
+# Software GL is only needed on the Wayland path (see above).
+if [ "${QT_QPA_PLATFORM}" = "wayland" ] && [ -z "${LIBGL_ALWAYS_SOFTWARE:-}" ]; then
+	export LIBGL_ALWAYS_SOFTWARE=1
+	export GALLIUM_DRIVER=llvmpipe
+fi
+# On XWayland/Qt's xcb plugin, tablet events are mapped from the XInput2
+# valuators onto the platform screen geometry; with a scaled (fractional)
+# output that lands the S-Pen stroke at 2/3 of the pointer position.  The
+# legacy path takes the event's own root/event coordinates, which Xwayland
+# already reports in the same space as pointer events.
+if [ "${QT_QPA_PLATFORM}" = "xcb" ]; then
+	export QT_XCB_TABLET_LEGACY_COORDINATES=1
 fi
 exec /usr/bin/krita "$@"

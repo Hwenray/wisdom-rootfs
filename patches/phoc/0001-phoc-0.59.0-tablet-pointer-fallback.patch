@@ -1,8 +1,54 @@
 diff --git a/src/cursor.c b/src/cursor.c
-index 3e509ae..a30987c 100644
+index 3e509ae..f7567b2 100644
 --- a/src/cursor.c
 +++ b/src/cursor.c
-@@ -1760,28 +1760,18 @@ handle_touch_frame (struct wl_listener *listener, void *data)
+@@ -594,13 +594,24 @@ phoc_cursor_add_touch_point (PhocCursor *self, struct wlr_touch_down_event *even
+ 
+   wlr_cursor_absolute_to_layout_coords (self->cursor, &event->touch->base,
+                                         event->x, event->y, &lx, &ly);
++  touch_point = g_hash_table_lookup (priv->touch_points,
++                                     GINT_TO_POINTER (event->touch_id));
++  if (touch_point != NULL) {
++    /* A repeated down for a touch id we still track. Keep the existing
++     * point and update its position; a second down would otherwise make
++     * the seat send another wl_touch.down for an id the client is still
++     * holding and trip duplicate-point handling in toolkits. */
++    g_debug ("Touch point %d already tracked, ignoring repeated down",
++             event->touch_id);
++    phoc_touch_point_update (touch_point, lx, ly);
++    return touch_point;
++  }
++
+   touch_point = phoc_touch_point_new (event->touch_id, lx, ly);
+ 
+-  if (!g_hash_table_insert (priv->touch_points,
+-                            GINT_TO_POINTER (event->touch_id),
+-                            touch_point)) {
+-    g_critical ("Touch point %d already tracked, ignoring", event->touch_id);
+-  }
++  g_hash_table_insert (priv->touch_points,
++                       GINT_TO_POINTER (event->touch_id),
++                       touch_point);
+ 
+   return touch_point;
+ }
+@@ -1559,6 +1570,15 @@ phoc_cursor_handle_touch_down (PhocCursor                  *self,
+   PhocTouchPoint *touch_point;
+   double lx, ly;
+ 
++  /* A duplicate down for a touch id we still hold must not be forwarded:
++   * the client already has that touch down and a second wl_touch.down
++   * leaves toolkits with two starts for one finger. */
++  if (phoc_cursor_is_active_touch_id (self, event->touch_id)) {
++    g_debug ("Touch point %d already tracked, dropping repeated down",
++             event->touch_id);
++    return;
++  }
++
+   touch_point = phoc_cursor_add_touch_point (self, event);
+   lx = touch_point->lx;
+   ly = touch_point->ly;
+@@ -1760,28 +1780,18 @@ handle_touch_frame (struct wl_listener *listener, void *data)
  }
  
  
@@ -38,7 +84,7 @@ index 3e509ae..a30987c 100644
    if (self->pointer_view) {
      PhocView *view = self->pointer_view->view;
  
-@@ -1792,10 +1782,37 @@ phoc_cursor_handle_tool_axis (PhocCursor                        *self,
+@@ -1792,10 +1802,37 @@ phoc_cursor_handle_tool_axis (PhocCursor                        *self,
      }
    }
  
@@ -78,7 +124,7 @@ index 3e509ae..a30987c 100644
  void
  phoc_cursor_handle_tool_tip (PhocCursor                       *self,
                               struct wlr_tablet_tool_tip_event *event)
-@@ -1806,6 +1823,17 @@ phoc_cursor_handle_tool_tip (PhocCursor                       *self,
+@@ -1806,6 +1843,17 @@ phoc_cursor_handle_tool_tip (PhocCursor                       *self,
  }
  
  

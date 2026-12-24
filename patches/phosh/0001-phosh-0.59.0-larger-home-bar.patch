@@ -1,0 +1,35 @@
+diff --git a/src/home.h b/src/home.h
+index f049a7f..4a9c286 100644
+--- a/src/home.h
++++ b/src/home.h
+@@ -13,7 +13,7 @@
+ 
+ #define PHOSH_TYPE_HOME (phosh_home_get_type())
+ 
+-#define PHOSH_HOME_BAR_HEIGHT 15
++#define PHOSH_HOME_BAR_HEIGHT 30
+ 
+ /**
+  * PhoshHomeState:
+diff --git a/src/ui/home.ui b/src/ui/home.ui
+index dc8ac4b..9ecd3ce 100644
+--- a/src/ui/home.ui
++++ b/src/ui/home.ui
+@@ -17,7 +17,7 @@
+             <!-- Otherwise search gets input focus and triggers OSK -->
+             <property name="can-focus">1</property>
+             <!-- PHOSH_HOME_BAR_HEIGHT -->
+-            <property name="height-request">15</property>
++            <property name="height-request">30</property>
+             <child>
+               <object class="GtkBox" id="home_bar">
+                 <property name="visible">1</property>
+@@ -35,7 +35,7 @@
+                         <property name="can-focus">1</property>
+                         <property name="visible">1</property>
+                         <!-- PHOSH_HOME_BAR_HEIGHT -->
+-                        <property name="height-request">15</property>
++                        <property name="height-request">30</property>
+                         <property name="width-request">200</property>
+                         <property name="name">powerbar</property>
+                         <property name="halign">center</property>

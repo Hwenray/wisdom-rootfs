@@ -6,8 +6,11 @@
 #
 # The patch adds a wl_pointer fallback for tablet tools on surfaces that do
 # not bind zwp_tablet_manager_v2 (Phoc had the TODO, wlroots 0.20.2 already
-# has the warp helpers) and turns the Wacom side button into the secondary
-# pointer button, which GTK maps to GDK_BUTTON_SECONDARY (right click).
+# has the warp helpers), turns the Wacom side button into the secondary
+# pointer button, which GTK maps to GDK_BUTTON_SECONDARY (right click), and
+# drops repeated touch-down events for a touch id that is already tracked
+# (the Zinitix panel can send the same slot down twice, which made toolkits
+# see two starts for one finger).
 #
 # Needs: git, meson, ninja, gcc, pkg-config, glib2-devel and the phoc runtime
 # dependencies (glib2 gio glesv2 gnome-desktop libinput libdrm pixman wayland
@@ -19,7 +22,7 @@ set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 b=${1:-/tmp/phoc-build}
 s=${2:-/tmp/phoc-src}
-v=0.59.0
+v=v0.59.0
 dst=/usr/lib/wisdom/phoc
 
 if [ ! -d "$s/.git" ]; then
