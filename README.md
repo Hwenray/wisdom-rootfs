@@ -19,11 +19,13 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
 
 ## Layout
 
-- `files/` — files installed in the rootfs (`etc/...` mirrors `/`).
+- `files/` — files installed in the rootfs (`etc/...` mirrors `/`), plus the
+  Krita Wayland wrapper in `usr/local/bin/krita`.
 - `packages/pacman-Q.txt` — full `pacman -Q` snapshot from the tablet
   (2026-12-23, 869 packages).
 - `packages/pacman-Qqe.txt` — explicitly installed packages.
-- `packages/gnome.txt` — the GNOME/Phosh part of `pacman-Qqe.txt`.
+- `packages/gnome.txt` — the GNOME/Phosh part of `pacman-Qqe.txt`, including
+  the flatpak stack and Krita.
 - `apply.sh` — applies the files and the group/service changes to a running
   Arch Linux ARM rootfs (also works via `chroot`).
 - `patches/phoc/` — the phoc 0.59.0 tablet pointer fallback patch (S-Pen on

@@ -12,6 +12,7 @@ ex-vi-compat
 exo
 fastfetch
 firefox
+flatpak
 fractal
 garcon
 git
@@ -45,6 +46,7 @@ gvfs
 htop
 i2c-tools
 iio-sensor-proxy
+krita
 less
 lightdm
 lightdm-gtk-greeter

@@ -15,7 +15,9 @@ seahorse, orca, gnome-notes, gnome-music, gnome-sound-recorder,
 gnome-font-viewer, gnome-system-monitor, gnome-logs, gnome-disk-utility,
 gnome-screenshot, gnome-console, phosh-mobile-settings, phosh-tour, plus the
 support packages gnome-backgrounds, gnome-keyring, packagekit,
-power-profiles-daemon and rtkit.
+power-profiles-daemon and rtkit, the flatpak stack (flatpak, ostree,
+composefs) and krita with its X11/Wayland helpers (xcb-util-cursor,
+wayland-utils).
 
 ## What is needed
 
@@ -44,12 +46,20 @@ power-profiles-daemon and rtkit.
   the quick-settings power mode, although on this kernel its platform driver
   is only the placeholder and the mode has no effect yet.
 - `gnome-software` on Arch is built without the PackageKit plugin and loads
-  the flatpak and fwupd plugins dynamically; without `flatpak` / `fwupd`
-  installed it logs missing `libflatpak.so.0` / `libfwupd.so.3` and has no
-  app source. It is not usable as a package installer in this image.
+  the flatpak and fwupd plugins dynamically. With `flatpak` (plus `ostree`
+  and `composefs`) installed and the `flathub` remote added
+  (`flatpak remote-add --system --if-not-exists flathub
+  https://dl.flathub.org/repo/flathub.flatpakrepo`), Flathub is the working
+  app source (`apply.sh` adds the remote). `fwupd` is left out on purpose:
+  the tablet has no firmware-update target, and without it gnome-software
+  only logs `Failed to load libgs_plugin_fwupd.so`. PackageKit has no
+  gnome-software plugin on Arch, so rpm-repo updates are still done with
+  pacman.
 - `gnome-calls` runs without a modem (the P200 has none) and logs
-  `Cannot add contacts`; it uses about 70 MB. Chatty is useful (Matrix/XMPP
-  even without SMS/MMS) and is left enabled.
+  `Cannot add contacts`; the live process uses about 30-70 MB. `apply.sh`
+  removes its `gnome-session.target.wants/calls-daemon.service` link so it
+  no longer autostarts; the app still starts on demand from the menu.
+  Chatty is useful (Matrix/XMPP even without SMS/MMS) and is left enabled.
 - `avahi-daemon` is enabled. Without it geoclue logs
   `Failed to connect to avahi service: Daemon 不在运行` and mDNS discovery
   does not work. systemd-resolved's own mDNS responder and NetworkManager's
@@ -123,6 +133,23 @@ power-profiles-daemon and rtkit.
   `phoc.orig`. Restart the session with `systemctl restart lightdm`.
 - /tmp is tmpfs on this image, so the build tree is gone after a reboot; the
   script clones and rebuilds from scratch again.
+
+## Krita (pen test app)
+
+- Installed from the Arch repos (`krita 6.0.5`, Qt 6, ~212 MB installed);
+  this is the quickest way to exercise the S-Pen: pressure, tilt, eraser and
+  the side button (secondary click) all come through tablet-v2.
+- `/usr/local/bin/krita` (installed by `apply.sh`) is a small wrapper that
+  defaults `QT_QPA_PLATFORM=wayland` when a Wayland session is present and
+  falls back to `xcb` otherwise. Qt's Wayland plugin binds
+  `zwp_tablet_manager_v2` natively (`libQt6WaylandClient.so.6`), verified
+  with `WAYLAND_DEBUG=1`: the pen produces
+  `zwp_tablet_tool_v2.proximity_in/motion/down/up/button` and no
+  `wl_pointer` events. Krita launched with the stock environment (XWayland
+  `DISPLAY=:0`) still works but only exercises the phoc pointer fallback.
+- No Python bindings for Qt 6 are installed, so Krita logs `Python cannot
+  find the Qt6 bindings.` at start; the C++ app works, scripts do not.
+  Install `python-pyqt6` if the scripting plugin is needed.
 
 ## Bring-up tricks
 

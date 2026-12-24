@@ -58,6 +58,23 @@ for u in systemd-networkd.service systemd-networkd.socket \
 	systemctl disable "$u" >/dev/null 2>&1 || true
 done
 
+# Krita: default to Wayland so the S-Pen talks zwp_tablet_manager_v2
+# (pressure/tilt/eraser/side button); xcb remains the fallback.
+install -d /usr/local/bin
+install -m 755 "$here/files/usr/local/bin/krita" /usr/local/bin/krita
+
+# The SM-P200 has no modem and no ModemManager: gnome-calls' daemon is
+# useless here and costs ~30 MB per session, so drop its autostart link.
+# The app itself still starts on demand from the menu.
+rm -f /usr/lib/systemd/user/gnome-session.target.wants/calls-daemon.service
+
+# PackageKit has no gnome-software plugin on Arch Linux ARM; Flathub is the
+# working Software backend. Adding the remote only needs flatpak installed.
+if command -v flatpak >/dev/null 2>&1; then
+	flatpak remote-add --system --if-not-exists flathub \
+		https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+fi
+
 if [ "${1:-}" = "--usb-shell" ]; then
 	install -d /etc/wisdom
 	: > /etc/wisdom/usb-root-shell

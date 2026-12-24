@@ -1,4 +1,6 @@
 chatty
+composefs
+flatpak
 fractal
 gnome-backgrounds
 gnome-calculator
@@ -26,11 +28,13 @@ gnome-usage
 gnome-weather
 i2c-tools
 iio-sensor-proxy
+krita
 lightdm
 lightdm-gtk-greeter
 loupe
 onboard
 orca
+ostree
 packagekit
 papers
 phosh
@@ -39,3 +43,5 @@ phosh-tour
 power-profiles-daemon
 rtkit
 seahorse
+wayland-utils
+xcb-util-cursor

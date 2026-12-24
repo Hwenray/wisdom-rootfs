@@ -1,0 +1,14 @@
+#!/bin/sh
+# Krita wrapper: default to Qt's native Wayland platform so the S-Pen uses
+# zwp_tablet_manager_v2 (pressure, tilt, eraser, side button as secondary
+# click). Qt 6 on XWayland still works, so fall back to xcb when there is no
+# Wayland session.
+if [ -z "${QT_QPA_PLATFORM:-}" ]; then
+	if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+		QT_QPA_PLATFORM=wayland
+	else
+		QT_QPA_PLATFORM=xcb
+	fi
+	export QT_QPA_PLATFORM
+fi
+exec /usr/bin/krita "$@"
