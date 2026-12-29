@@ -1,0 +1,519 @@
+diff --git a/src/cursor.c b/src/cursor.c
+--- a/src/cursor.c
++++ b/src/cursor.c
+@@ -85,6 +85,7 @@
+ static void handle_pointer_axis (struct wl_listener *listener, void *data);
+ static void handle_pointer_frame (struct wl_listener *listener, void *data);
+ static void handle_touch_frame (struct wl_listener *listener, void *data);
++static void handle_touch_cancel (struct wl_listener *listener, void *data);
+ 
+ /* {{{ Cursor image */
+ 
+@@ -956,6 +957,8 @@
+ 
+   wl_signal_add (&wlr_cursor->events.touch_frame, &self->touch_frame);
+   self->touch_frame.notify = handle_touch_frame;
++  wl_signal_add (&wlr_cursor->events.touch_cancel, &self->touch_cancel);
++  self->touch_cancel.notify = handle_touch_cancel;
+ 
+   g_assert (PHOC_IS_SEAT (self->seat));
+   wl_signal_add (&self->seat->seat->events.request_set_cursor, &self->request_set_cursor);
+@@ -1011,6 +1014,7 @@
+   wl_list_remove (&self->touch_up.link);
+   wl_list_remove (&self->touch_motion.link);
+   wl_list_remove (&self->touch_frame.link);
++  wl_list_remove (&self->touch_cancel.link);
+   wl_list_remove (&self->tool_axis.link);
+   wl_list_remove (&self->tool_tip.link);
+   wl_list_remove (&self->tool_proximity.link);
+@@ -1655,6 +1659,92 @@
+ }
+ 
+ 
++/* libinput can cancel an individual seat slot without ever sending UP. Do
++ * not turn a cancellation into a click, or let a reused slot stay busy. */
++static void
++handle_touch_cancel (struct wl_listener *listener, void *data)
++{
++  PhocCursor *self = wl_container_of (listener, self, touch_cancel);
++  PhocCursorPrivate *priv = phoc_cursor_get_instance_private (self);
++  struct wlr_touch_cancel_event *event = data;
++  struct wlr_touch_point *point;
++  PhocTouchPoint *touch = phoc_cursor_get_touch_point (self, event->touch_id);
++
++  if (!touch)
++    return;
++
++  handle_gestures_for_event_at (self, touch->lx, touch->ly,
++                                PHOC_EVENT_TOUCH_CANCEL, event, sizeof (*event));
++  phoc_cursor_remove_touch_point (self, event->touch_id);
++  if (self->seat->touch_id == event->touch_id) {
++    self->seat->touch_id = -1;
++    if (priv->mode != PHOC_CURSOR_PASSTHROUGH) {
++      phoc_cursor_clear_view_state_change (self);
++      priv->mode = PHOC_CURSOR_PASSTHROUGH;
++      phoc_cursor_update_focus (self);
++    }
++  }
++
++  /* wl_touch.cancel is per client. A compositor gesture or another slot
++   * may already have cancelled the entire client's sequence. */
++  point = wlr_seat_touch_get_point (self->seat->seat, event->touch_id);
++  if (point && point->surface)
++    send_touch_cancel (self->seat, point->surface);
++  else if (point)
++    wlr_seat_touch_notify_cancel (self->seat->seat, point->client);
++}
++
++
++/* An implicit grab does not change recipient at a surface boundary. Project
++ * the layout position into the original surface even outside its input
++ * region. Do not clamp: the client may need motion beyond its window. */
++bool
++phoc_cursor_surface_coords (PhocCursor *self, struct wlr_surface *surface,
++                            double lx, double ly, double *sx, double *sy)
++{
++  PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
++  struct wlr_surface *root;
++  struct wlr_layer_surface_v1 *layer;
++
++  if (!surface || !surface->mapped || !phoc_seat_is_input_allowed (self->seat, surface->resource))
++    return false;
++  root = wlr_surface_get_root_surface (surface);
++  if (!root)
++    return false;
++
++  layer = wlr_layer_surface_v1_try_from_wlr_surface (root);
++  if (layer) {
++    struct wlr_box box;
++
++    if (!layer->data || !layer->output)
++      return false;
++    box = phoc_layer_surface_get_geometry (PHOC_LAYER_SURFACE (layer->data));
++    wlr_output_layout_output_coords (desktop->layout, layer->output, &lx, &ly);
++    *sx = lx - box.x;
++    *sy = ly - box.y;
++  } else {
++    PhocView *view = phoc_view_from_wlr_surface (root);
++
++    /* With e.g. an unmanaged popup only trust a hit on this same surface. */
++    if (!view)
++      return phoc_desktop_wlr_surface_at (desktop, lx, ly, sx, sy, NULL) == surface;
++    *sx = lx / phoc_view_get_scale (view) - view->box.x;
++    *sy = ly / phoc_view_get_scale (view) - view->box.y;
++  }
++
++  while (surface != root) {
++    struct wlr_subsurface *sub = wlr_subsurface_try_from_wlr_surface (surface);
++
++    if (!sub || !sub->parent)
++      return false;
++    *sx -= sub->current.x;
++    *sy -= sub->current.y;
++    surface = sub->parent;
++  }
++  return true;
++}
++
++
+ void
+ phoc_cursor_handle_touch_motion (PhocCursor                    *self,
+                                  struct wlr_touch_motion_event *event)
+@@ -1683,74 +1773,8 @@
+   double sx, sy;
+   struct wlr_surface *surface = point->surface;
+ 
+-  // TODO: test with input regions
+-  if (surface) {
+-    bool found = false;
+-    float scale = 1.0;
+-
+-    struct wlr_surface *root = wlr_surface_get_root_surface (surface);
+-    struct wlr_layer_surface_v1 *wlr_layer_surface = wlr_layer_surface_v1_try_from_wlr_surface (root);
+-    if (wlr_layer_surface) {
+-
+-      struct wlr_box output_box;
+-      wlr_output_layout_get_box (desktop->layout, output->wlr_output, &output_box);
+-
+-      PhocLayerSurface *layer_surface;
+-      wl_list_for_each_reverse (layer_surface, &output->layer_surfaces, link)
+-      {
+-        if (layer_surface->layer != wlr_layer_surface->current.layer)
+-          continue;
+-
+-        if (layer_surface->layer_surface->surface == root) {
+-          sx = lx - layer_surface->geo.x - output_box.x;
+-          sy = ly - layer_surface->geo.y - output_box.y;
+-          found = true;
+-          break;
+-        }
+-      }
+-      // try the overlay layer as well since the on-screen keyboard might have been elevated there
+-      wl_list_for_each_reverse (layer_surface, &output->layer_surfaces, link)
+-      {
+-        if (layer_surface->layer != ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY)
+-          continue;
+-
+-        if (layer_surface->layer_surface->surface == root) {
+-          sx = lx - layer_surface->geo.x - output_box.x;
+-          sy = ly - layer_surface->geo.y - output_box.y;
+-          found = true;
+-          break;
+-        }
+-      }
+-      g_assert (found);
+-    } else {
+-      PhocView *view = phoc_view_from_wlr_surface (root);
+-      if (view) {
+-        scale = phoc_view_get_scale (view);
+-        sx = lx / scale - view->box.x;
+-        sy = ly / scale - view->box.y;
+-        found = true;
+-      } else {
+-        // FIXME: buggy fallback, but at least handles xdg_popups for now...
+-        surface = phoc_desktop_wlr_surface_at (desktop, lx, ly, &sx, &sy, NULL);
+-      }
+-    }
+-
+-    if (found) {
+-      struct wlr_surface *sub = surface;
+-      while (sub) {
+-        struct wlr_subsurface *subsurface = wlr_subsurface_try_from_wlr_surface (sub);
+-        if (subsurface == NULL)
+-          break;
+-
+-        sx -= subsurface->current.x;
+-        sy -= subsurface->current.y;
+-        sub = subsurface->parent;
+-      }
+-    }
+-
+-    if (phoc_seat_is_input_allowed (self->seat, surface->resource))
+-      send_touch_motion (self->seat, surface, event, sx, sy);
+-  }
++  if (phoc_cursor_surface_coords (self, surface, lx, ly, &sx, &sy))
++    send_touch_motion (self->seat, surface, event, sx, sy);
+ 
+   if (event->touch_id == self->seat->touch_id) {
+     self->seat->touch_x = lx;
+diff --git a/src/cursor.h b/src/cursor.h
+--- a/src/cursor.h
++++ b/src/cursor.h
+@@ -84,6 +84,7 @@
+   struct wl_listener                touch_up;
+   struct wl_listener                touch_motion;
+   struct wl_listener                touch_frame;
++  struct wl_listener                touch_cancel;
+ 
+   struct wl_listener                tool_axis;
+   struct wl_listener                tool_tip;
+@@ -100,6 +101,8 @@
+ } PhocCursor;
+ 
+ PhocCursor *phoc_cursor_new (PhocSeat                                                    *seat);
++bool        phoc_cursor_surface_coords (PhocCursor *self, struct wlr_surface *surface,
++                                        double lx, double ly, double *sx, double *sy);
+ void        phoc_cursor_handle_touch_down (PhocCursor                                    *self,
+                                            struct wlr_touch_down_event                   *event);
+ void        phoc_cursor_handle_touch_up (PhocCursor                                      *self,
+diff --git a/src/gesture-swipe.c b/src/gesture-swipe.c
+--- a/src/gesture-swipe.c
++++ b/src/gesture-swipe.c
+@@ -190,15 +190,18 @@
+ 
+   seq = phoc_gesture_single_get_current_sequence (PHOC_GESTURE_SINGLE (gesture));
+ 
+-  if (phoc_gesture_get_sequence_state (gesture, seq) == PHOC_EVENT_SEQUENCE_DENIED)
++  priv = phoc_gesture_swipe_get_instance_private (swipe);
++  /* CANCEL removes the point before emitting ::end. Its old positions
++   * must neither trigger a fling nor carry over to the next gesture. */
++  if (!phoc_gesture_get_last_event (gesture, sequence) ||
++      !phoc_gesture_get_last_event (gesture, seq) ||
++      phoc_gesture_get_sequence_state (gesture, seq) == PHOC_EVENT_SEQUENCE_DENIED ||
++      phoc_gesture_is_active (gesture)) {
++    g_array_set_size (priv->events, 0);
+     return;
+-
+-  if (phoc_gesture_is_active (gesture))
+-    return;
++  }
+ 
+   phoc_gesture_swipe_append_event (swipe, sequence);
+-
+-  priv = phoc_gesture_swipe_get_instance_private (swipe);
+   _phoc_gesture_swipe_calculate_velocity (swipe, &velocity_x, &velocity_y);
+   g_signal_emit (gesture, signals[SWIPE], 0, velocity_x, velocity_y);
+ 
+diff --git a/src/seat.c b/src/seat.c
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -267,7 +267,8 @@
+                              double                  x,
+                              double                  y,
+                              double                  dx,
+-                             double                  dy)
++                             double                  dy,
++                             uint32_t                time_msec)
+ {
+   PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
+   struct wlr_input_device *device = phoc_input_device_get_device (PHOC_INPUT_DEVICE (tablet));
+@@ -284,48 +285,68 @@
+     wlr_cursor_warp_absolute (cursor->cursor, device, change_x ? x : NAN, change_y ? y : NAN);
+   }
+ 
++  PhocTabletTool *tool = wlr_tool->data;
++  struct wlr_tablet_v2_tablet_tool *v2 = tool->tablet_v2_tool;
++  struct wlr_surface *surface;
++  double lx = cursor->cursor->x, ly = cursor->cursor->y;
+   double sx, sy;
+-  struct wlr_surface *surface = phoc_desktop_wlr_surface_at (desktop,
+-                                                             cursor->cursor->x,
+-                                                             cursor->cursor->y,
+-                                                             &sx,
+-                                                             &sy,
+-                                                             NULL);
+-  PhocTabletTool *tool = wlr_tool->data;
+-
+-  if (!surface || !wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2)) {
+-    wlr_tablet_v2_tablet_tool_notify_proximity_out (tool->tablet_v2_tool);
++
++  if (tool->pointer_tip || tool->n_pointer_buttons) {
++    /* Keep pointer focus on the fallback client for this drag. */
++    surface = cursor->seat->seat->pointer_state.focused_surface;
++    if (phoc_cursor_surface_coords (cursor, surface, lx, ly, &sx, &sy)) {
++      wlr_seat_pointer_notify_motion (cursor->seat->seat, time_msec, sx, sy);
++      wlr_seat_pointer_notify_frame (cursor->seat->seat);
++    }
++    return true;
++  }
++
++  if (wlr_tablet_tool_v2_has_implicit_grab (v2)) {
++    /* wlroots retains the original receiver but does not transform motion.
++     * Re-hit-test only on release, so a disappearing popup cannot leave a
++     * stale next-focus pointer in the grab. */
++    if (phoc_cursor_surface_coords (cursor, v2->focused_surface, lx, ly, &sx, &sy))
++      wlr_tablet_v2_tablet_tool_notify_motion (v2, sx, sy);
++    return true;
++  }
++
++  surface = phoc_desktop_wlr_surface_at (desktop, lx, ly, &sx, &sy, NULL);
++  if (!surface || !phoc_seat_is_input_allowed (cursor->seat, surface->resource) ||
++      !wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2)) {
++    wlr_tablet_v2_tablet_tool_notify_proximity_out (v2);
+     return false;
+   }
+ 
+-  wlr_tablet_v2_tablet_tool_notify_proximity_in (tool->tablet_v2_tool, tablet->tablet_v2, surface);
+-  wlr_tablet_v2_tablet_tool_notify_motion (tool->tablet_v2_tool, sx, sy);
++  wlr_tablet_v2_tablet_tool_notify_proximity_in (v2, tablet->tablet_v2, surface);
++  wlr_tablet_v2_tablet_tool_notify_motion (v2, sx, sy);
+   return true;
+ }
+ 
+ 
+-/*
+- * Whether the pen currently points at a surface that does not implement the
+- * tablet protocol. In that case we fall back to regular pointer semantics so
+- * the pen still moves the pointer and the tip/side button act as pointer
+- * buttons, like on other tablets.
+- */
+-static bool
+-tablet_tool_uses_pointer_fallback (PhocCursor *cursor, PhocTablet *tablet)
++static void
++update_tool_hover (PhocCursor *cursor, PhocTablet *tablet, PhocTabletTool *tool, uint32_t time)
+ {
+   PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
++  struct wlr_tablet_v2_tablet_tool *v2 = tool->tablet_v2_tool;
+   struct wlr_surface *surface;
+-
+-  surface = phoc_desktop_wlr_surface_at (desktop,
+-                                         cursor->cursor->x,
+-                                         cursor->cursor->y,
+-                                         NULL,
+-                                         NULL,
+-                                         NULL);
+-  if (!surface)
+-    return false;
+-
+-  return !wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2);
++  double sx, sy;
++
++  if (tool->pointer_tip || tool->n_pointer_buttons || wlr_tablet_tool_v2_has_implicit_grab (v2))
++    return;
++
++  surface = phoc_desktop_wlr_surface_at (desktop, cursor->cursor->x, cursor->cursor->y,
++                                         &sx, &sy, NULL);
++  if (surface && !phoc_seat_is_input_allowed (cursor->seat, surface->resource))
++    surface = NULL;
++  if (surface && wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2)) {
++    if (v2->focused_surface != surface) {
++      wlr_tablet_v2_tablet_tool_notify_proximity_in (v2, tablet->tablet_v2, surface);
++      wlr_tablet_v2_tablet_tool_notify_motion (v2, sx, sy);
++    }
++  } else {
++    wlr_tablet_v2_tablet_tool_notify_proximity_out (v2);
++    phoc_cursor_update_position (cursor, time);
++  }
+ }
+ 
+ 
+@@ -348,7 +369,8 @@
+   bool tablet_v2 = handle_tablet_tool_position (cursor, event->tablet->base.data, event->tool,
+                                                 event->updated_axes & WLR_TABLET_TOOL_AXIS_X,
+                                                 event->updated_axes & WLR_TABLET_TOOL_AXIS_Y,
+-                                                event->x, event->y, event->dx, event->dy);
++                                                event->x, event->y, event->dx, event->dy,
++                                                event->time_msec);
+ 
+   /* Fallback to pointer semantics for clients that don't implement tablet v2 */
+   if (!tablet_v2 &&
+@@ -394,15 +416,32 @@
+   struct wlr_tablet_tool_tip_event *event = data;
+   PhocTabletTool *tool = event->tool->data;
+ 
+-  if (tablet_tool_uses_pointer_fallback (cursor, event->tablet->base.data)) {
+-    phoc_cursor_handle_tool_tip (cursor, event);
+-  } else if (event->state == WLR_TABLET_TOOL_TIP_DOWN) {
+-    wlr_tablet_v2_tablet_tool_notify_down (tool->tablet_v2_tool);
+-    wlr_tablet_tool_v2_start_implicit_grab (tool->tablet_v2_tool);
++  struct wlr_tablet_v2_tablet_tool *v2;
++
++  if (!tool)
++    return;
++  v2 = tool->tablet_v2_tool;
++  if (event->state == WLR_TABLET_TOOL_TIP_DOWN) {
++    if (tool->pointer_tip || v2->is_down)
++      return;
++    if (v2->focused_surface) {
++      wlr_tablet_v2_tablet_tool_notify_down (v2);
++      wlr_tablet_tool_v2_start_implicit_grab (v2);
++    } else if (!wlr_tablet_tool_v2_has_implicit_grab (v2)) {
++      tool->pointer_tip = true;
++      phoc_cursor_handle_tool_tip (cursor, event);
++      wlr_seat_pointer_notify_frame (cursor->seat->seat);
++    }
+   } else {
+-    wlr_tablet_v2_tablet_tool_notify_up (tool->tablet_v2_tool);
+-  }
+-
++    if (tool->pointer_tip) {
++      tool->pointer_tip = false;
++      phoc_cursor_handle_tool_tip (cursor, event);
++      wlr_seat_pointer_notify_frame (cursor->seat->seat);
++    } else if (v2->is_down) {
++      wlr_tablet_v2_tablet_tool_notify_up (v2);
++    }
++    update_tool_hover (cursor, event->tablet->base.data, tool, event->time_msec);
++  }
+   phoc_seat_notify_activity (cursor->seat);
+ }
+ 
+@@ -413,39 +452,46 @@
+   PhocCursor *cursor = wl_container_of (listener, cursor, tool_button);
+   struct wlr_tablet_tool_button_event *event = data;
+   PhocTabletTool *tool = event->tool->data;
+-
+-  if (tablet_tool_uses_pointer_fallback (cursor, event->tablet->base.data)) {
+-    uint32_t button;
+-
+-    switch (event->button) {
+-    case BTN_STYLUS:
++  struct wlr_tablet_v2_tablet_tool *v2;
++  uint32_t button = event->button;
++  bool press = event->state == WLR_BUTTON_PRESSED;
++  size_t i;
++
++  if (!tool)
++    return;
++  v2 = tool->tablet_v2_tool;
++  for (i = 0; i < tool->n_pointer_buttons; i++) {
++    if (tool->pointer_buttons[i] == button)
++      break;
++  }
++
++  if (i < tool->n_pointer_buttons ||
++      (press && !v2->focused_surface && !wlr_tablet_tool_v2_has_implicit_grab (v2))) {
++    if (press) {
++      if (i < tool->n_pointer_buttons || i == G_N_ELEMENTS (tool->pointer_buttons))
++        return;
++      tool->pointer_buttons[tool->n_pointer_buttons++] = button;
++    } else {
++      tool->n_pointer_buttons--;
++      tool->pointer_buttons[i] = tool->pointer_buttons[tool->n_pointer_buttons];
++    }
++    if (button == BTN_STYLUS)
+       button = BTN_RIGHT;
+-      break;
+-    case BTN_STYLUS2:
++    else if (button == BTN_STYLUS2)
+       button = BTN_MIDDLE;
+-      break;
+-    default:
+-      button = event->button;
+-      break;
+-    }
+     phoc_cursor_handle_tool_button (cursor, event, button);
++    wlr_seat_pointer_notify_frame (cursor->seat->seat);
+   } else {
+-    uint32_t button = event->button;
+-
+-    /*
+-     * A pen with a single side button reports BTN_STYLUS. Tablet clients
+-     * such as GTK map that to a middle click, which is not useful on a
+-     * touch tablet. Send it as BTN_STYLUS2 instead so it becomes the
+-     * secondary (right) click, matching the Android convention.
+-     */
++    /* The single S Pen side switch should be a secondary click in GTK. */
+     if (button == BTN_STYLUS)
+       button = BTN_STYLUS2;
+-
+-    wlr_tablet_v2_tablet_tool_notify_button (tool->tablet_v2_tool,
+-                                             (enum zwp_tablet_pad_v2_button_state)button,
+-                                             (enum zwp_tablet_pad_v2_button_state)event->state);
+-  }
+-
++    wlr_tablet_v2_tablet_tool_notify_button (v2, button,
++                                            (enum zwp_tablet_pad_v2_button_state)event->state);
++    if (press)
++      wlr_tablet_tool_v2_start_implicit_grab (v2);
++  }
++  if (!press)
++    update_tool_hover (cursor, event->tablet->base.data, tool, event->time_msec);
+   phoc_seat_notify_activity (cursor->seat);
+ }
+ 
+@@ -479,7 +525,7 @@
+                                                 event->tool,
+                                                 true, true,
+                                                 event->x, event->y,
+-                                                0, 0);
++                                                0, 0, event->time_msec);
+   if (!tablet_v2 && event->tool->type != WLR_TABLET_TOOL_TYPE_MOUSE)
+     phoc_cursor_handle_tool_position (cursor, event->tablet,
+                                       event->x, event->y,
+diff --git a/src/tablet-tool.c b/src/tablet-tool.c
+--- a/src/tablet-tool.c
++++ b/src/tablet-tool.c
+@@ -20,6 +20,9 @@
+ {
+   PhocTabletTool *self = wl_container_of (listener, self, tool_destroy);
+ 
++  struct wlr_tablet_tool *tool = data;
++
++  tool->data = NULL;
+   phoc_tablet_tool_free (self);
+ }
+ 
+diff --git a/src/tablet-tool.h b/src/tablet-tool.h
+--- a/src/tablet-tool.h
++++ b/src/tablet-tool.h
+@@ -21,6 +21,9 @@
+ 
+   PhocSeat *seat;
+   double    tilt_x, tilt_y;
++  bool      pointer_tip;
++  uint32_t  pointer_buttons[WLR_TABLET_V2_TOOL_BUTTONS_CAP];
++  size_t    n_pointer_buttons;
+ 
+   struct wl_listener set_cursor;
+   struct wl_listener tool_destroy;

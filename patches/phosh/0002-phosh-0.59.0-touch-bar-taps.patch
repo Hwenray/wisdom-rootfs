@@ -1,0 +1,113 @@
+diff --git a/src/drag-surface.c b/src/drag-surface.c
+--- a/src/drag-surface.c
++++ b/src/drag-surface.c
+@@ -60,6 +60,9 @@
+   PhoshDragSurfaceDragMode                 drag_mode;
+   guint                                    drag_handle;
+   guint                                    exclusive;
++
++  double                                   tap_x, tap_y;
++  gint64                                   tap_started;
+ } PhoshDragSurfacePrivate;
+ 
+ G_DEFINE_TYPE_WITH_PRIVATE (PhoshDragSurface, phosh_drag_surface, PHOSH_TYPE_LAYER_SURFACE)
+@@ -615,3 +618,39 @@
+ 
+   return moving;
+ }
++
++
++static void
++on_bar_pressed (GtkGestureMultiPress *gesture, int n_press, double x, double y,
++                PhoshDragSurface *self)
++{
++  PhoshDragSurfacePrivate *priv = phosh_drag_surface_get_instance_private (self);
++
++  priv->tap_x = x;
++  priv->tap_y = y;
++  priv->tap_started = phosh_drag_surface_is_moving (self) ? 0 : g_get_monotonic_time ();
++}
++
++
++void
++phosh_drag_surface_track_taps (PhoshDragSurface *self, GtkGesture *gesture)
++{
++  g_signal_connect_object (gesture, "pressed", G_CALLBACK (on_bar_pressed), self, 0);
++}
++
++
++gboolean
++phosh_drag_surface_is_tap (PhoshDragSurface *self, double x, double y)
++{
++  PhoshDragSurfacePrivate *priv = phosh_drag_surface_get_instance_private (self);
++  gint64 start = priv->tap_started;
++  guint hold_ms;
++
++  priv->tap_started = 0;
++  if (!start || phosh_drag_surface_is_moving (self))
++    return FALSE;
++
++  g_object_get (gtk_widget_get_settings (GTK_WIDGET (self)), "gtk-long-press-time", &hold_ms, NULL);
++  return g_get_monotonic_time () - start < (gint64) hold_ms * 1000 &&
++         !gtk_drag_check_threshold (GTK_WIDGET (self), priv->tap_x, priv->tap_y, x, y);
++}
+diff --git a/src/drag-surface.h b/src/drag-surface.h
+--- a/src/drag-surface.h
++++ b/src/drag-surface.h
+@@ -76,4 +76,10 @@
+                                                           guint                    handle);
+ gboolean              phosh_drag_surface_is_moving       (PhoshDragSurface        *self);
+ 
++void                  phosh_drag_surface_track_taps      (PhoshDragSurface        *self,
++                                                          GtkGesture              *gesture);
++gboolean              phosh_drag_surface_is_tap          (PhoshDragSurface        *self,
++                                                          double                   x,
++                                                          double                   y);
++
+ G_END_DECLS
+diff --git a/src/home.c b/src/home.c
+--- a/src/home.c
++++ b/src/home.c
+@@ -240,7 +240,9 @@
+ 
+   g_return_if_fail (PHOSH_IS_HOME (self));
+ 
+-  if (phosh_util_gesture_is_touch (GTK_GESTURE_SINGLE (gesture)) == FALSE)
++  /* A drag is claimed by phoc. Long-press on the pill is reserved for OSK. */
++  if (!phosh_util_gesture_is_touch (GTK_GESTURE_SINGLE (gesture)) ||
++      phosh_drag_surface_is_tap (PHOSH_DRAG_SURFACE (self), x, y))
+     phosh_home_set_state (self, !self->state);
+ }
+ 
+@@ -753,6 +755,7 @@
+                           G_BINDING_SYNC_CREATE);
+ 
+   g_signal_connect (self, "notify::drag-state", G_CALLBACK (on_drag_state_changed), NULL);
++  phosh_drag_surface_track_taps (PHOSH_DRAG_SURFACE (self), self->click_gesture);
+ 
+   g_object_set_data (G_OBJECT (self->click_gesture), "phosh-home", self);
+   g_object_set_data (G_OBJECT (self->osk_toggle_long_press), "phosh-home", self);
+diff --git a/src/top-panel.c b/src/top-panel.c
+--- a/src/top-panel.c
++++ b/src/top-panel.c
+@@ -499,7 +499,11 @@
+     return;
+   }
+ 
+-  if (phosh_util_gesture_is_touch (GTK_GESTURE_SINGLE (gesture)) == FALSE)
++  /* Only the bottom strip of this layer is the bar/arrow; never treat
++   * taps inside expanded quick settings as a request to close it. */
++  if (!phosh_util_gesture_is_touch (GTK_GESTURE_SINGLE (gesture)) ||
++      (y >= gtk_widget_get_allocated_height (GTK_WIDGET (self)) - PHOSH_TOP_BAR_HEIGHT &&
++       phosh_drag_surface_is_tap (PHOSH_DRAG_SURFACE (self), x, y)))
+     g_signal_emit (self, signals[ACTIVATED], 0);
+ }
+ 
+@@ -790,6 +794,7 @@
+   add_keybindings (self);
+ 
+   g_signal_connect (self, "notify::drag-state", G_CALLBACK (on_drag_state_changed), NULL);
++  phosh_drag_surface_track_taps (PHOSH_DRAG_SURFACE (self), self->click_gesture);
+ 
+   phosh_top_panel_add_background (self);
+   g_signal_connect_object (phosh_shell_get_style_manager (shell),

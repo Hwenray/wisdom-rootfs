@@ -12,6 +12,11 @@
 # (the Zinitix panel can send the same slot down twice, which made toolkits
 # see two starts for one finger).
 #
+# 0002 fixes the S-Pen edge jump: during tablet-v2 implicit grabs, motion
+# events are projected through the original grab surface instead of being
+# sent as local coordinates of the newly hit surface; touch CANCEL removes the
+# point and gesture history is cleaned up.
+#
 # Needs: git, meson, ninja, gcc, pkg-config, glib2-devel and the phoc runtime
 # dependencies (glib2 gio glesv2 gnome-desktop libinput libdrm pixman wayland
 # wayland-protocols xkbcommon gmobile). Run as root on the tablet.
@@ -29,10 +34,19 @@ if [ ! -d "$s/.git" ]; then
 	git clone --depth 1 --branch "$v" \
 		https://gitlab.gnome.org/World/Phosh/phoc.git "$s"
 fi
-if [ ! -f "$s/.wisdom-patched" ]; then
-	patch -d "$s" -p1 \
+# Older source trees used a single .wisdom-patched marker for 0001 only.
+if [ -f "$s/.wisdom-patched" ] && [ ! -f "$s/.wisdom-patched-0001" ]; then
+	: > "$s/.wisdom-patched-0001"
+fi
+if [ ! -f "$s/.wisdom-patched-0001" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/phoc/0001-phoc-0.59.0-tablet-pointer-fallback.patch"
-	: > "$s/.wisdom-patched"
+	: > "$s/.wisdom-patched-0001"
+fi
+if [ ! -f "$s/.wisdom-patched-0002" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/phoc/0002-phoc-0.59.0-grab-coordinates-touch-cancel.patch"
+	: > "$s/.wisdom-patched-0002"
 fi
 
 if [ ! -f "$b/build.ninja" ]; then
@@ -48,7 +62,8 @@ if [ -n "$sw" ] && ! grep -q CAMERA_LENS_COVER "$sw"; then
 	sed -i '/case LIBINPUT_SWITCH_KEYPAD_SLIDE:/a\	case LIBINPUT_SWITCH_CAMERA_LENS_COVER: return false;' "$sw"
 fi
 
-ninja -C "$b"
+# The tablet has 3 GiB RAM; ninja's default (nproc + 2) can OOM the session.
+ninja -j"${JOBS:-3}" -C "$b"
 
 install -d "$dst"
 if ! head -n 3 /usr/bin/phoc 2>/dev/null | grep -q wisdom/phoc; then

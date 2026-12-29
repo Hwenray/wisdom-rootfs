@@ -10,6 +10,11 @@
 # height-request values in ui/home.ui to 30.  The visible pill itself is
 # still the 150x15 CSS background, so only the touch zone grows.
 #
+# 0002 lets stylus/finger taps on the top and bottom bars reach Phosh instead
+# of being swallowed by the drag-surface gesture filter, while keeping the
+# bottom-bar long press for the OSK and limiting top-bar dismissal to the
+# bottom 32 px strip.
+#
 # Needs: git, meson, ninja, gcc, pkg-config, glib2-devel, gtk3-devel,
 # wayland-protocols, libgirepository/docs deps of phosh. Run as root on the
 # tablet.
@@ -27,17 +32,27 @@ if [ ! -d "$s/.git" ]; then
 	git clone --depth 1 --branch "$v" \
 		https://gitlab.gnome.org/World/Phosh/phosh.git "$s"
 fi
-if [ ! -f "$s/.wisdom-patched" ]; then
-	patch -d "$s" -p1 \
+# Older source trees used a single .wisdom-patched marker for 0001 only.
+if [ -f "$s/.wisdom-patched" ] && [ ! -f "$s/.wisdom-patched-0001" ]; then
+	: > "$s/.wisdom-patched-0001"
+fi
+if [ ! -f "$s/.wisdom-patched-0001" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/phosh/0001-phosh-0.59.0-larger-home-bar.patch"
-	: > "$s/.wisdom-patched"
+	: > "$s/.wisdom-patched-0001"
+fi
+if [ ! -f "$s/.wisdom-patched-0002" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/phosh/0002-phosh-0.59.0-touch-bar-taps.patch"
+	: > "$s/.wisdom-patched-0002"
 fi
 
 if [ ! -f "$b/build.ninja" ]; then
 	meson setup "$b" "$s" -Dtests=false
 fi
 
-ninja -C "$b"
+# The tablet has 3 GiB RAM; ninja's default (nproc + 2) can OOM the session.
+ninja -j"${JOBS:-3}" -C "$b"
 
 if [ ! -f "$dst.orig" ]; then
 	cp -a "$dst" "$dst.orig"

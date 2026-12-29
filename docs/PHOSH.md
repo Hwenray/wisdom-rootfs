@@ -126,12 +126,29 @@ wayland-utils).
     tool warps the pointer, clicks `BTN_LEFT` on tip and moves on proximity.
   - The side button is reported as `BTN_STYLUS2` (GTK maps `BTN_STYLUS` to
     the middle button, `BTN_STYLUS2` to the right/secondary button).
+- `patches/phoc/0002-phoc-0.59.0-grab-coordinates-touch-cancel.patch` fixes
+  the S-Pen edge jump. During a tablet-v2 implicit grab, phoc 0.59.0 kept
+  sending motion events with the newly hit surface's local coordinates; when
+  a stroke crossed from an app window into the top or bottom bar the XI2
+  stream showed fixed offsets of `-738`, `-738`, `+800` pixels. 0002 projects
+  the coordinates through the original grab surface with
+  `phoc_cursor_surface_coords()`, keeps the original recipient for tablet-v2
+  and the fallback pointer, handles `wlr_cursor.events.touch_cancel` by
+  removing the touch point, and cleans up cancelled gesture history to avoid
+  a fling. In an isolated headless/XWayland test the old build had absolute
+  errors `[738, 800, 738, 800, 738]` and the new build `<= 0.0016`.
 - Build and install with `scripts/build-phoc.sh` (clones the `v0.59.0` tag,
-  applies the patch, patches wlroots 0.20.2's libinput `switch.c` for the
-  newer libinput, builds with meson/ninja and installs to
+  applies patches 0001 and 0002, patches wlroots 0.20.2's libinput `switch.c`
+  for the newer libinput, builds with meson/ninja and installs to
   `/usr/lib/wisdom/phoc` with a wrapper at `/usr/bin/phoc`). The distro phoc
-  is backed up as `phoc.orig`. Restart the session with
+  is backed up as `phoc.orig`. Both build scripts default ninja to
+  `-j${JOBS:-3}` because the tablet's 3 GiB RAM is exhausted by ninja's
+  default `nproc + 2` jobs. Restart the session with
   `systemctl restart lightdm`.
+- A clean rebuild from fresh `v0.59.0` clones with both patches was done on
+  the tablet on 2026-12-29 (`JOBS=3`); after `systemctl restart lightdm` the
+  new session passed the bottom-bar overview tap and top-bar quick-settings
+  tap checks.
 - The same patch also drops a second touch-down for a touch id that is
   already tracked. The Zinitix panel can deliver the same slot down twice;
   the old `phoc_cursor_add_touch_point` only logged
@@ -156,9 +173,17 @@ wayland-utils).
   `patches/phosh/0001-phosh-0.59.0-larger-home-bar.patch` raises the macro
   and the two `height-request` values in `ui/home.ui` to 30; the visible
   pill is still the 150x15 CSS background, so only the touch zone grows.
-  Build with `scripts/build-phosh.sh` (tag `v0.59.0`), which installs the
-  result as `/usr/lib/phosh/phosh` and keeps the distro binary as
-  `/usr/lib/phosh/phosh.orig-panfrost`.
+  Build with `scripts/build-phosh.sh` (tag `v0.59.0`), which applies patches
+  0001 and 0002, installs the result as `/usr/lib/phosh/phosh` and keeps the
+  distro binary as `/usr/lib/phosh/phosh.orig-panfrost`.
+- **Top/bottom bar taps.** `patches/phosh/0002-phosh-0.59.0-touch-bar-taps.patch`
+  stops the drag-surface gesture filter from swallowing short taps on the
+  top and bottom bars (which previously made tapping the status bar or
+  overview handle with the pen do nothing). The bottom-bar long press still
+  toggles the OSK, and a top-bar tap only closes quick settings when it
+  starts in the bottom 32 px strip so taps inside the panel do not dismiss it.
+  Isolated Phosh tests cover bottom-bar tap opening the overview, top-bar
+  tap toggling quick settings and the long-press OSK behaviour.
 - **Closing the on-screen keyboard.** Long-press the bottom bar (the
   powerbar pill): phosh's `on_powerbar_pressed` toggles the OSK through
   `sm.puri.OSK0.SetVisible()`. Verified: the first long-press shows
