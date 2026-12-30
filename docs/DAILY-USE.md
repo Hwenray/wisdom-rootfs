@@ -290,3 +290,58 @@
 - **根本解仍缺**：§6 的 1.3 GB 内存缺失未定位。实测重载 `s5p_mfc` 每次新增
   22 条 dma-coherent vmap，其它 `wisdom_*` 模块重载不涨；boot 时如何爆到
   392k 条目仍未查清，找到即可再拿回约 1.3 GB。
+
+---
+
+## 8. 1.3 GB 内存缺失：定位与修复（2026-12-31 01:10）
+
+**结论：是 `0022` 补丁里 `s5p_mfc_guard_cma_below_base()` 的无界循环**，
+不是内核或其它驱动泄漏。guard 循环在分配地址低于 `mem_base` 时保留缓冲
+却不改变请求大小，一直分配到失败为止。启动时 8 MiB 公共池恰好落在高位，
+几乎全部空闲内存都在 `mem_base` 以下 → 循环以 4 KiB 为单位吞掉约 1.5 GB
+（~392k 个 `dma_common_contiguous_remap dma-coherent` 条目，全挂在
+`mfc_dev->guard_bufs` 上；这不是泄漏，是真实占用，所以 rmmod 就全释放了）。
+
+### 定位过程
+
+- 开机采样脚本（`/var/log/bootleak.log`，每 ~1.1 s 记一次计数）：
+  6.9 s 时 126,568 条，9.8 s 时 391,011 条；之后不再增长。
+- 同一时间 dmesg：6.36 s `s5p_mfc` 开始加载（taint 提示），6.40 s 后静默
+  3.3 s，9.70 s 才打印 `preallocated 8 MiB buffer` / `decoder registered`。
+  风暴窗口 = MFC probe 窗口；改前 probe 卡 3.3 s，改后 40 ms。
+- 历史对照：`journalctl -b -2`（05:58 那次启动，在日常改动之前）已有同款
+  `page allocation failure` 与 `Purging` 日志 → 问题是改动前就有的，且随
+  池落点变化，所以各次启动表现不同（早先 16 h 会话末期有 1.6 GB 可用是
+  当时池落在低位、guard 循环很快结束）。
+
+### 修复
+
+- 构建树 `linux-mfc-fix` 提交 `08a8a7294`（`media: s5p-mfc: bound the CMA
+  guard below mem_base`）：guard 总量上限 = 一个池大小（`mem_size`，8 MiB），
+  当前大小的预算用完后请求减半继续；重新生成 `0022` 补丁并 `git apply --check`
+  通过。
+- 新模块 sha256 `3b91029d8bd5a5eb60e3a3878514d0e42b45696459aa8afd6b85e326004f9a76`
+  （238,440 B，vermagic 6.18.65-wisdom+），已安装到
+  `/usr/lib/modules/6.18.65-wisdom+/kernel/drivers/media/platform/samsung/s5p-mfc/s5p-mfc.ko`，
+  旧模块 `5160f9f2...` 备份在 `/root/mfc-backup-20261231/`。
+
+### 实测（2026-12-31 01:05–01:10）
+
+- 用旧模块 `rmmod s5p_mfc`：dma-coherent 条目 391,014 → 41，`MemAvailable`
+  0.6 → 2.28 GB —— 证实“缺失内存”就是 guard 列表。
+- 部署新模块并重启后：probe 6.36 → 6.40 s；dma-coherent 1,960 条
+  （41 基线 + ~1919 个 guard 4 KiB 缓冲，8 MiB 预算在此落点下按 4 KiB 用完，
+  有界）；`MemAvailable` 1.8–2.2 GB；`page allocation failure` / SLUB 消息 0；
+  swap 用量 0。
+- 解码回归（重启后）：H.264 640x360 / 1920x1080、HEVC 8-bit 640x360 /
+  1920x1080 与软件解码逐字节一致（31,104,000 / 279,936,000 / 20,736,000 /
+  186,624,000 B）。
+
+### 对日常使用的影响
+
+- 内存不再是瓶颈（`MemAvailable` 从 ~0.3–0.6 GB 回到 ~1.8–2.2 GB），
+  §7 里 rnote / Phosh 因换页而卡顿的根因消除；§7 的常驻进程精简继续保留
+  （省 CPU 唤醒，也降低了内存占用）。
+- 遗留可优化点：guard 目前在最坏落点下用 4 KiB 小块把 8 MiB 预算填完
+  （约 1900 条 vmap，有界、无害）；若以后遇到其它落点解码报 0x37，可再调
+  预算或块策略。
