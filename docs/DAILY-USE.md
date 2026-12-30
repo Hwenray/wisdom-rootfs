@@ -245,3 +245,48 @@
   尚未查清。怀疑方向：MFC opt-in DT（`s5p-mfc` 17.26 s 两条 probe 日志）或某驱动
   在 boot 期循环 `dma_alloc_coherent(8 KiB)`。下一步可对比 initfix（MFC 关闭）BOOT
   的 `vmallocinfo`/`MemAvailable`，或在分配发生时抓 kprobe/ftrace。
+
+---
+
+## 7. 卡顿排查与内存精简（rnote / Phosh，2026-12-30 23:25）
+
+现象：rnote 里 S Pen 和触摸都很卡，Phosh 偶尔也卡。
+
+### 诊断
+
+- **内存不够是主因**：这些启动后的会话里 `MemAvailable` 只有 0.20–0.33 GB、
+  zram 已换出 0.5–0.9 GB、`kswapd` 在跑、`MemFree` 低到 20–80 MB。rnote 一开
+  RSS 155–206 MB，缺页 + zram 解压直接落在笔/触摸事件路径上；Phosh 也在同一池子
+  里被换出，所以偶发卡。
+- **rnote 是 GTK4 应用**，在必须的 `GSK_RENDERER=cairo` 下画布完全 CPU 光栅化
+  （1.5x 输出 = 1800×2880）。实测 `GSK_RENDERER=gl rnote`：窗口一片空白（控件/
+  文字不画，`panfrost: Tile size is smaller than AFBC superblock`），GL 渲染器
+  不可用（截图确认）。→ 手写笔记优先用 **Xournal++**（GTK3，重绘路径更轻）；
+  rnote 只作偶尔涂画。空闲 RSS 二者相当：rnote 156 MB，xournalpp 152 MB。
+- 残留常驻进程（XFCE 期 + 无 modem 场景）白吃内存：blueman-applet +
+  blueman-tray ~95 MB、gnome-calls ~60 MB、chatty ~50–68 MB，而 chatty 会拉起
+  evolution-source-registry / evolution-addressbook-factory / goa（~50 MB）。
+- `systemctl --user` 在 ssh 会话存在时常驻，新增 mask 不 `daemon-reload` 不会
+  生效（chatty 第一次就被旧 manager 缓存绕过）——已写进 apply.sh。
+
+### 已实施（apply.sh 新增 + 已上机，`--lean` 应用）
+
+- `/etc/xdg/autostart/` 隐藏 `blueman.desktop`、`nm-applet.desktop`、
+  `org.gnome.Calls-daemon.desktop`（恒开）和 `sm.puri.Chatty-daemon.desktop`
+  （`--lean`），并 mask `calls-daemon.service`、`sm.puri.Chatty-daemon.service`；
+  应用仍在应用列表里，按需从菜单启动。
+- apply.sh 末尾对运行中的 user manager 执行 `systemctl --user daemon-reload`。
+- 实测效果：应用并重启会话后可用内存 0.20→0.32 GB 提升到 ~0.48–0.59 GB，
+  swap 用量从 0.5–0.9 GB 降到 ~0.33 GB，blueman/calls/chatty/evolution/goa 全部
+  不再自启，稳态 CPU 99% idle。
+- 未动 ibus（Phosh 输入法走 portal.IBus；目前无中文引擎不影响手写）。
+
+### 仍可做（偏好改动，未默认）
+
+- 笔记用 Xournal++，rnote 只做涂画。
+- 输出缩放 1.5→1.25：`wlr-randr --output DSI-1 --scale 1.25`，像素量少 ~30%
+  （界面会变小）；或 `gsettings set org.gnome.desktop.interface
+  enable-animations false` 去掉 Phosh 过渡动画。
+- **根本解仍缺**：§6 的 1.3 GB 内存缺失未定位。实测重载 `s5p_mfc` 每次新增
+  22 条 dma-coherent vmap，其它 `wisdom_*` 模块重载不涨；boot 时如何爆到
+  392k 条目仍未查清，找到即可再拿回约 1.3 GB。
