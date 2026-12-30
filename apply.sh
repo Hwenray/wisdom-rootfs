@@ -104,11 +104,30 @@ for u in localsearch-3.service localsearch-control-3.service \
 	localsearch-writeback-3.service gnome-software.service; do
 	mask_user_unit "$u"
 done
-if [ "$lean" = 1 ]; then
-	mask_user_unit sm.puri.Chatty-daemon.service
-fi
 install -m 644 "$here/files/etc/xdg/autostart/localsearch-3.desktop" \
 	/etc/xdg/autostart/localsearch-3.desktop
+
+# XFCE-era tray applets and the modem-less calls daemon have no job in Phosh:
+# blueman-applet + blueman-tray (~95 MB RSS), nm-applet and gnome-calls
+# (~60 MB) just sit in RAM (Phosh quick settings cover Wi-Fi/Bluetooth).
+# Hide their autostart entries and mask the calls user unit; the apps
+# still start from the app grid on demand.
+for d in blueman.desktop nm-applet.desktop org.gnome.Calls-daemon.desktop; do
+	install -m 644 "$here/files/etc/xdg/autostart/$d" "/etc/xdg/autostart/$d"
+done
+mask_user_unit calls-daemon.service
+if [ "$lean" = 1 ]; then
+	mask_user_unit sm.puri.Chatty-daemon.service
+	install -m 644 \
+		"$here/files/etc/xdg/autostart/sm.puri.Chatty-daemon.desktop" \
+		/etc/xdg/autostart/sm.puri.Chatty-daemon.desktop
+fi
+
+# A running user manager (kept alive by ssh sessions) caches unit files:
+# reload it so new masks apply without a reboot.
+if [ -d /run/user/1000 ]; then
+	runuser -u alarm -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user daemon-reload >/dev/null 2>&1 || true
+fi
 
 # The SM-P200 has no modem and no ModemManager: gnome-calls' daemon is
 # useless here and costs ~30 MB per session, so drop its autostart link.

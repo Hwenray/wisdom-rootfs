@@ -63,8 +63,10 @@ The tablet's rootfs is **Arch Linux ARM (aarch64)**. From scratch:
 4. Run `./apply.sh` inside the rootfs as root. This adds the `autologin`
    group, the cairo GSK renderer, the zram swap unit (zstd, 3/4 of RAM capped at 2 GiB) and
    its sysctl, the modified onboard autostart, the `krita`/`bili` wrappers,
-   masks localsearch and the gnome-software background service
-   (`--lean` also masks the chatty daemon) and enables the services.
+   masks localsearch and the gnome-software background service, hides
+   the XFCE tray applets (blueman, nm-applet) and the calls daemon
+   (`--lean` also drops chatty), reloads a running user manager and
+   enables the services.
 5. For the S-Pen pointer fallback on Phosh, build and install the patched
    phoc: `scripts/build-phoc.sh` (see `docs/PHOSH.md`).
 6. For a serial root shell on `ttyGS0`, run `./apply.sh --usb-shell`
