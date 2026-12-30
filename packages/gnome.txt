@@ -32,6 +32,7 @@ krita
 lightdm
 lightdm-gtk-greeter
 loupe
+mpv
 onboard
 orca
 ostree
@@ -41,7 +42,10 @@ phosh
 phosh-mobile-settings
 phosh-tour
 power-profiles-daemon
+rnote
 rtkit
 seahorse
 wayland-utils
 xcb-util-cursor
+xournalpp
+yt-dlp

@@ -1,0 +1,138 @@
+#!/bin/sh
+# bili - play Bilibili through the SM-P200 MFC decoder (yt-dlp + mpv).
+#
+# Firefox can only use VA-API on Linux, so the web player falls back to
+# software H.264. This wrapper lets yt-dlp resolve the page, asks for H.264
+# (or 8-bit HEVC) up to 1080p, and plays the DASH streams in mpv with the
+# v4l2m2m hardware decoder. The MFC firmware has no 10-bit and no encoder.
+#
+# usage:
+#   bili URL|BV...      play a video or a bangumi episode
+#   bili -s KEYWORDS    play the first search hit
+#   bili --prompt       ask for a link in a small window (desktop entry)
+#   bili --version      show yt-dlp and mpv versions
+#
+# environment:
+#   BILI_HWDEC        mpv --hwdec mode (default v4l2m2m-copy; "no" = software)
+#   BILI_VO           mpv video output (default gpu; gpu-next stalls here)
+#   BILI_MAX_HEIGHT   highest resolution to request (default 1080)
+#   BILI_QUALITY      preferred vcodec prefix (default avc1; hev1 is 8-bit HEVC)
+#   BILI_COOKIES      Netscape cookies.txt (default ~/.config/bili/cookies.txt)
+#   BILI_BROWSER      read cookies from this browser instead (e.g. firefox)
+#
+# 1080p on Bilibili needs a logged-in account: either pass BILI_BROWSER or
+# export cookies.txt with a browser extension to BILI_COOKIES.
+
+set -eu
+
+HWDEC=${BILI_HWDEC:-v4l2m2m-copy}
+VO=${BILI_VO:-gpu}
+MAXH=${BILI_MAX_HEIGHT:-1080}
+QUALITY=${BILI_QUALITY:-avc1}
+COOKIES=${BILI_COOKIES:-${XDG_CONFIG_HOME:-$HOME/.config}/bili/cookies.txt}
+REFERER=https://www.bilibili.com/
+
+die() { printf 'bili: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+	awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
+}
+
+# GTK entry window for the desktop icon; prints the URL on stdout.
+prompt_url() {
+	command -v python3 >/dev/null 2>&1 || die "python3 missing for --prompt"
+	python3 - <<'PY' 2>/dev/null || true
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+
+dlg = Gtk.Dialog(title="Bilibili")
+dlg.add_button("取消", Gtk.ResponseType.CANCEL)
+dlg.add_button("播放", Gtk.ResponseType.OK)
+dlg.set_default_response(Gtk.ResponseType.OK)
+entry = Gtk.Entry()
+entry.set_placeholder_text("链接、BV 号或关键词")
+entry.set_activates_default(True)
+box = dlg.get_content_area()
+box.set_border_width(12)
+box.pack_start(entry, True, True, 0)
+dlg.show_all()
+
+def on_response(_dlg, resp):
+    if resp == Gtk.ResponseType.OK:
+        print(entry.get_text().strip())
+    Gtk.main_quit()
+
+dlg.connect("response", on_response)
+Gtk.main()
+PY
+}
+
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+
+search=0
+case "$1" in
+	-h|--help)
+		usage
+		exit 0 ;;
+	--version)
+		command -v yt-dlp >/dev/null 2>&1 || die "yt-dlp missing: pacman -S yt-dlp"
+		command -v mpv >/dev/null 2>&1 || die "mpv missing: pacman -S mpv"
+		printf 'yt-dlp %s\n' "$(yt-dlp --version)"
+		mpv --version | sed -n 1p
+		exit 0 ;;
+	--prompt)
+		target=$(prompt_url)
+		[ -n "$target" ] || exit 0 ;;
+	-s)
+		shift
+		[ $# -ge 1 ] || die "-s needs a search term"
+		target="bilisearch:$*"
+		search=1 ;;
+	-*)
+		die "unknown option $1 (try bili --help)" ;;
+	*)
+		target=$1 ;;
+esac
+
+command -v yt-dlp >/dev/null 2>&1 || die "yt-dlp missing: pacman -S yt-dlp"
+command -v mpv >/dev/null 2>&1 || die "mpv missing: pacman -S mpv"
+
+ytdlp() {
+	if [ -s "$COOKIES" ]; then
+		yt-dlp "$@" --cookies "$COOKIES"
+	elif [ -n "${BILI_BROWSER:-}" ]; then
+		yt-dlp "$@" --cookies-from-browser "$BILI_BROWSER"
+	else
+		yt-dlp "$@"
+	fi
+}
+
+# H.264 first at <= MAXH; then any codec at <= MAXH; then whatever plays.
+fmt="bv*[vcodec^=${QUALITY}][height<=${MAXH}]+ba/bv*[height<=${MAXH}]+ba/b"
+
+if [ "$search" = 1 ]; then
+	if ! urls=$(ytdlp -g --no-warnings -f "$fmt" --playlist-items 1 "$target"); then
+		die "no playable result for: $target"
+	fi
+else
+	if ! urls=$(ytdlp -g --no-warnings -f "$fmt" --no-playlist "$target"); then
+		die "yt-dlp could not resolve: $target"
+	fi
+fi
+
+vid=$(printf '%s\n' "$urls" | sed -n 1p)
+aud=$(printf '%s\n' "$urls" | sed -n 2p)
+[ -n "$vid" ] || die "yt-dlp returned no stream for: $target"
+
+# Panfrost: mpv's default vo=gpu-next renders only the first frame on this
+# GPU (the same Panfrost GL refresh bug Krita hits on native Wayland);
+# the classic vo=gpu plays fine, 1080p60 included.
+set -- --vo="$VO" --hwdec="$HWDEC" --referrer="$REFERER"
+if [ "${BILI_DEBUG:-0}" = 1 ]; then
+	set -- "$@" --msg-level=vd=v
+fi
+if [ -n "$aud" ]; then
+	set -- "$@" --audio-file="$aud"
+fi
+exec mpv "$@" "$vid"

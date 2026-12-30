@@ -20,7 +20,11 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
 ## Layout
 
 - `files/` — files installed in the rootfs (`etc/...` mirrors `/`), plus the
-  Krita Wayland wrapper in `usr/local/bin/krita`.
+  wrappers in `usr/local/bin` (`krita`, `bili` for yt-dlp+mpv hardware
+  playback, `wisdom-zram-up` for the zstandard zram swap), the memory sysctl
+  and the masked GNOME background services.
+- `docs/DAILY-USE.md` — optimisation plan for the notes/drawing + browser +
+  Bilibili role: what is done in this repo, what still needs the tablet.
 - `packages/pacman-Q.txt` — full `pacman -Q` snapshot from the tablet
   (2026-12-23, 869 packages).
 - `packages/pacman-Qqe.txt` — explicitly installed packages.
@@ -57,8 +61,10 @@ The tablet's rootfs is **Arch Linux ARM (aarch64)**. From scratch:
    wisdom-* services, `display-manager`, the LightDM autologin
    configuration and the X11 rotation/calibration files.
 4. Run `./apply.sh` inside the rootfs as root. This adds the `autologin`
-   group, the cairo GSK renderer, the zram swap unit, the modified onboard
-   autostart and enables the services.
+   group, the cairo GSK renderer, the zram swap unit (zstd, 3/4 of RAM capped at 2 GiB) and
+   its sysctl, the modified onboard autostart, the `krita`/`bili` wrappers,
+   masks localsearch and the gnome-software background service
+   (`--lean` also masks the chatty daemon) and enables the services.
 5. For the S-Pen pointer fallback on Phosh, build and install the patched
    phoc: `scripts/build-phoc.sh` (see `docs/PHOSH.md`).
 6. For a serial root shell on `ttyGS0`, run `./apply.sh --usb-shell`

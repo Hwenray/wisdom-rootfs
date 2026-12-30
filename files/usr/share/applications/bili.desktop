@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Bilibili
+Name[zh_CN]=哔哩哔哩
+Comment=Play a Bilibili link with the MFC hardware decoder
+Comment[zh_CN]=用 MFC 硬件解码播放 B 站链接
+Exec=/usr/local/bin/bili --prompt
+Icon=video-x-generic
+Terminal=false
+Categories=AudioVideo;Video;Player;

@@ -6,6 +6,16 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
+usb_shell=0
+lean=0
+for arg in "$@"; do
+	case "$arg" in
+		--usb-shell) usb_shell=1 ;;
+		--lean) lean=1 ;;
+		*) echo "usage: $0 [--usb-shell] [--lean]" >&2; exit 2 ;;
+	esac
+done
+
 # Phosh autologin: LightDM's PAM stack falls back to the greeter with
 # "Authentication token manipulation error" if the user is not in the
 # autologin group (pam_succeed_if user ingroup autologin).
@@ -28,6 +38,14 @@ install -m 644 "$here/files/etc/systemd/system/zram-swap.service" \
 	/etc/systemd/system/zram-swap.service
 ln -sf ../zram-swap.service \
 	/etc/systemd/system/swap.target.wants/zram-swap.service
+install -d /usr/local/bin
+install -m 755 "$here/files/usr/local/bin/wisdom-zram-up" \
+	/usr/local/bin/wisdom-zram-up
+
+# zram is the only swap: swap early and read in small clusters (see the file).
+install -d /etc/sysctl.d
+install -m 644 "$here/files/etc/sysctl.d/90-wisdom-memory.conf" \
+	/etc/sysctl.d/90-wisdom-memory.conf
 
 install -m 644 "$here/files/etc/lightdm/lightdm.conf.d/10-wisdom.conf" \
 	/etc/lightdm/lightdm.conf.d/10-wisdom.conf
@@ -58,10 +76,39 @@ for u in systemd-networkd.service systemd-networkd.socket \
 	systemctl disable "$u" >/dev/null 2>&1 || true
 done
 
-# Krita: default to Wayland so the S-Pen talks zwp_tablet_manager_v2
-# (pressure/tilt/eraser/side button); xcb remains the fallback.
-install -d /usr/local/bin
+# Krita: the wrapper prefers Qt's xcb platform on XWayland (Panfrost GL does
+# not refresh the native Wayland GL canvas); native Wayland + llvmpipe is
+# only the fallback when there is no X display. See files/usr/local/bin/krita.
 install -m 755 "$here/files/usr/local/bin/krita" /usr/local/bin/krita
+
+# bili: yt-dlp + mpv with the v4l2m2m (MFC) hardware decoder; Bilibili's web
+# player in Firefox is software H.264 only.
+install -m 755 "$here/files/usr/local/bin/bili" /usr/local/bin/bili
+install -d /usr/share/applications
+install -m 644 "$here/files/usr/share/applications/bili.desktop" \
+	/usr/share/applications/bili.desktop
+
+# Free RAM on the 3 GiB tablet: GNOME's file indexer (localsearch) and the
+# gnome-software background service are not needed for notes/drawing +
+# browser + video. Mask their user units (global mask: a symlink to
+# /dev/null under /etc/systemd/user) and hide the indexer's autostart entry;
+# both apps still start on demand. --lean also drops the chatty daemon.
+mask_user_unit() {
+	unit=$1
+	[ -e "/usr/lib/systemd/user/$unit" ] || return 0
+	install -d /etc/systemd/user
+	[ -L "/etc/systemd/user/$unit" ] ||
+		ln -sfn /dev/null "/etc/systemd/user/$unit"
+}
+for u in localsearch-3.service localsearch-control-3.service \
+	localsearch-writeback-3.service gnome-software.service; do
+	mask_user_unit "$u"
+done
+if [ "$lean" = 1 ]; then
+	mask_user_unit sm.puri.Chatty-daemon.service
+fi
+install -m 644 "$here/files/etc/xdg/autostart/localsearch-3.desktop" \
+	/etc/xdg/autostart/localsearch-3.desktop
 
 # The SM-P200 has no modem and no ModemManager: gnome-calls' daemon is
 # useless here and costs ~30 MB per session, so drop its autostart link.
@@ -75,7 +122,7 @@ if command -v flatpak >/dev/null 2>&1; then
 		https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
 fi
 
-if [ "${1:-}" = "--usb-shell" ]; then
+if [ "$usb_shell" = 1 ]; then
 	install -d /etc/wisdom
 	: > /etc/wisdom/usb-root-shell
 fi
