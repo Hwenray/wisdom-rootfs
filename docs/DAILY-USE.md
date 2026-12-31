@@ -345,3 +345,97 @@
 - 遗留可优化点：guard 目前在最坏落点下用 4 KiB 小块把 8 MiB 预算填完
   （约 1900 条 vmap，有界、无害）；若以后遇到其它落点解码报 0x37，可再调
   预算或块策略。
+
+---
+
+## 9. 第二轮修复与优化（2026-12-31）
+
+### 9.1 Phosh 上划杀后台 / 卡片关闭按钮
+- 排查：Phosh 0.59 的卡片上划关闭手势本身存在（居中卡片上划满格即关闭
+  toplevel，实测对 Xournal++、计算器有效，但关闭的是最上层窗口）；问题是
+  关闭按钮（btn_close）只在 pointer hover（enter-notify / 非触摸源 motion）
+  时显示，手指和笔永远不会 hover，界面上没有任何可见的关闭入口，非居中卡片
+  上划也不会命中。
+- 修复：`patches/phosh/0003`（activity.c）让有缩略图的卡片始终显示关闭
+  按钮。实测：概览中卡片右上角 X 可见，触摸点 X 即关闭应用；居中卡片上划
+  关闭仍可用。
+
+### 9.2 S Pen 在 Phosh / GTK / Firefox 中不能滑动
+- 根因：phoc 0001 对不绑定 zwp_tablet_manager_v2 的客户端把笔映射为指针
+  （鼠标按住拖动）；GTK 的滚动（应用网格、列表）和 Firefox 页面滚动只响应
+  触摸拖拽，鼠标拖动只做选择。
+- 修复：`patches/phoc/0003`：这类客户端上笔尖按下改为发 `wl_touch`
+  down/motion/up（私有 touch id 100），悬停仍移动指针；Krita、rnote、
+  XWayland 平板应用（绑定 tablet-v2）不受影响。
+- 实测（修好 xpen 注入之后——arm64 上 uinput 的 struct input_event 是 24 字节
+  `<qqHHi`，之前 16 字节的写法全部 EINVAL，本轮之前的“笔滑动有效”结论作废）：
+  应用网格“全部应用”模式下笔上划翻页（哔哩哔哩/便签页 → 系统页）、下划
+  回到原页；笔点按图标启动应用；笔在概览里点关闭按钮可用。
+
+### 9.3 中文输入：fcitx5 拼音 + wvkbd 屏幕键盘
+- 包：fcitx5、fcitx5-chinese-addons、fcitx5-gtk、fcitx5-qt、
+  fcitx5-configtool（已加入 `packages/gnome.txt`）。
+- fcitx5 以 `--disable wayland,waylandim` 自启动（覆盖
+  `/etc/xdg/autostart/org.fcitx.Fcitx5.desktop`）：Wayland IM 前端会与
+  squeekboard 抢 input-method 且绕过 GTK/Qt IM 模块，还会弹“Wayland 诊断”
+  通知。
+- `/etc/environment`：`GTK_IM_MODULE=fcitx`、`QT_IM_MODULE=fcitx`、
+  `QT_IM_MODULES=fcitx;wayland;ibus`、`XMODIFIERS=@im=fcitx`、
+  `SDL_IM_MODULE=fcitx`、`GLFW_IM_MODULE=ibus`；`files/etc/fcitx5/profile`
+  安装到 alarm 家目录，pinyin 在前、keyboard-us 在后。
+- 触摸输入：squeekboard 只走 text-input-v3 提交整串文本，fcitx5 收不到按键；
+  改用 wvkbd（ALARM 无包，`scripts/build-wvkbd.sh` 从源码编译到
+  `/usr/local/bin/wvkbd-mobintl`）——它通过 zwp_virtual_keyboard_v1 发真实
+  按键事件，聚焦应用的 IM 模块把键交给 fcitx5，拼音候选窗（XWayland
+  classicui 窗口，位置在光标下方）正常显示，点候选即上屏。
+- `wisdom-osk`（+ 桌面图标“屏幕键盘”）：切换 wvkbd 显示/隐藏，登录时以
+  `--hidden` 自启；wvkbd 运行在 `top` 层并 `--non-exclusive`，键盘显示时
+  底部边缘上划手势仍能打开概览（实测）。
+- 实测：新会话后 mousepad 中触摸点击 wvkbd 的 n-i-h-a-o → 候选“1.你好
+  2.😀 3.你毫 …”，点候选上屏“你毫/你好”；物理键盘注入同样触发 fcitx5 拼音。
+- 限制：squeekboard 不再自动弹出（GTK 应用用 IM 模块后不再创建 text-input），
+  所有键盘输入由 wvkbd + fcitx5 承担；rnote/Krita/Firefox 里的候选窗位置
+  未逐一截图验证（模块是全局的，Firefox 为 GTK3 原生 Wayland 走
+  GTK_IM_MODULE）。
+
+### 9.4 摄像头
+- 排查：硬件与驱动正常（media0 = CSIS0 + s5k5e9 前置 2592x1944，media1 =
+  CSIS1 + s5k4ha 后置 3264x2448，DMA raw 帧可抓）；但 csis 驱动默认像素格式
+  是 640x480，与 sensor 的 active format 不符，`STREAMON` 返回 EPIPE
+  （Broken pipe）——`v4l2-ctl` 不带 `--set-fmt-video` 和 qv4l2 都因此失败；
+  且 SoC 的 ISP 无驱动，只能输出 10-bit Bayer raw；平板没有预装相机应用。
+- 修复：wisdom-linux `0024`：exynos7885-csis 在 G_FMT / TRY_FMT / S_FMT /
+  queue_setup 中跟随 sensor active format 并把请求尺寸夹到原生分辨率。
+  模块 `exynos7885-csis.ko`（sha256 `b7877e6e…`）已部署并热重载。
+- 验证：默认 G_FMT 变为 2592x1944（前置）/ 3264x2448（后置）；不带
+  `--set-fmt-video` 的 `v4l2-ctl --stream-mmap --stream-count=2` 两路均成功
+  （20,155,392 与 31,961,088 字节 = 2 帧）。
+- 仍需：去马赛克预览/拍照应用（qv4l2 可选 Bayer 格式预览；无 ISP 时普通
+  webcam 应用即使拿到格式也只能看到 Bayer 数据）。
+
+### 9.5 MFC 固化 + 通用 v4l2m2m
+- `0023` 改为在默认 `exynos7885-wisdom-sd.dts` 启用 `cmu_mfcmscl`、
+  `pd_mfcmscl`、`mfc`（删除单独的 `exynos7885-wisdom-mfc.dts`）；在构建机
+  临时套用并编译 `exynos7885-wisdom-sd.dtb` 通过，节点均为 okay。
+- 平板现状：已是 MFC BOOT + 边界修复后的 `s5p-mfc.ko`（`3b91029d…`）；
+  `/lib/firmware/s5p-mfc-v11.fw` 仍为手工放置的厂商固件（不再分发）。
+- 通用 v4l2m2m：`ffmpeg -c:v h264_v4l2m2m` / `hevc_v4l2m2m` 与软解位精确
+  一致（此前验证）；`mpv --hwdec=v4l2m2m-copy` 正常；`bili` 改为默认读取
+  Firefox 登录 cookie（`~/.config/mozilla/firefox`，`BILI_BROWSER=none`
+  可关），实测 B 站 **1920x1080 H.264** 经 `v4l2m2m-copy` 播放
+  （`Using hardware decoding (v4l2m2m-copy)`，`VO: [gpu] 1920x1080`）。
+- Firefox 162：`libxul.so` 里确有 `h264_v4l2m2m`/`v4l2test` 字样（ffvpx
+  内含 V4L2 路径），但实测（MOZ_LOG 看 `IsHardwareAccelerated=false`、无
+  `/dev/video0` fd）H.264 1080p 仍走内置 ffvpx 软件解码，即便设置
+  `media.prefer-non-ffvpx`、`media.ffvpx-hw.enabled`、
+  `media.ffmpeg.vaapi.enabled`、`media.hardware-video-decoding.force-enabled`
+  和 `media.ffmpeg.disable-software-fallback=false`。结论：浏览器内硬解
+  暂不可用，网页视频硬解继续走 `bili`/mpv。
+
+### 9.6 rnote 卡顿结论
+- GTK 4.24 在这台 Panfrost 上：`GSK_RENDERER=gl`（`ngl` 只是新 GL 渲染器
+  的旧名）窗口控件与文字不渲染（整窗空白/只剩灰块），`vulkan` 报
+  `VK_ERROR_INCOMPATIBLE_DRIVER` 回退，`PAN_MESA_DEBUG=noafbc` 无效 →
+  rnote 只能 cairo 软件渲染，重绘靠 CPU。
+- 建议笔记主用 Xournal++（GTK3 cairo 更轻），rnote 仅偶尔涂画；内存已无
+  换页因素（重启后 MemAvailable ~1.8 GB，swap 0）。
