@@ -1,0 +1,15 @@
+diff --git a/src/main.c b/src/main.c
+index f3b6fc0..d1958db 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -136,6 +136,10 @@ main (int argc, char *argv[])
+   textdomain (GETTEXT_PACKAGE);
+   bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
+   bindtextdomain (GETTEXT_PACKAGE, LOCALEDIR);
++  /* The candidate window of the fcitx5 GTK IM module cannot be an xdg_popup
++   * here: Phosh's home screen is a layer-shell surface. Ask the module to
++   * use a layer-shell overlay window instead (FCITX_GTK_LAYER_POPUP). */
++  g_setenv ("FCITX_GTK_LAYER_POPUP", "1", FALSE);
+   gtk_init (&argc, &argv);
+   hdy_init ();
+   lfb_init (PHOSH_APP_ID, NULL);

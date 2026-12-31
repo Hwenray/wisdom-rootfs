@@ -21,6 +21,12 @@
 # tapping the X on the card now closes the window (a full upward swipe on the
 # centred card still works as well).
 #
+# 0004 sets FCITX_GTK_LAYER_POPUP=1 before gtk_init. The fcitx5 GTK3 IM
+# module then draws its candidate window as a layer-shell overlay window
+# (patched fcitx5-gtk, see scripts/build-fcitx5-gtk.sh) instead of an
+# xdg_popup, which cannot be mapped on Phosh's layer-shell home screen (the
+# app-grid search entry lost IM focus right after the first pinyin key).
+#
 # Needs: git, meson, ninja, gcc, pkg-config, glib2-devel, gtk3-devel,
 # wayland-protocols, libgirepository/docs deps of phosh. Run as root on the
 # tablet.
@@ -56,6 +62,11 @@ if [ ! -f "$s/.wisdom-patched-0003" ]; then
 	patch -d "$s" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/phosh/0003-phosh-0.59.0-touch-close-button.patch"
 	: > "$s/.wisdom-patched-0003"
+fi
+if [ ! -f "$s/.wisdom-patched-0004" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/phosh/0004-phosh-0.59.0-fcitx-layer-candidate.patch"
+	: > "$s/.wisdom-patched-0004"
 fi
 
 if [ ! -f "$b/build.ninja" ]; then
