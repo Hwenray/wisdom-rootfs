@@ -26,7 +26,7 @@
 | **掌托误触（系统层）** | **缺**：phoc 不抑制触摸。libinput 的 palm detection 只管触摸板。现在全靠应用自己（Krita 靠 tablet API，Xournal++ 可关触摸绘制） |
 | **中文输入** | **缺**：ibus 1.5.35 在，但**没有任何拼音引擎**；squeekboard 只有西文布局。笔记里的中文文本、浏览器搜索框都打不了中文 |
 | 横竖屏 | 只靠加速度计自动旋转（无陀螺），切换有延迟/抖动，没有快速锁定/手动切换入口 |
-| 自动亮度 | 光感 VEML3328 已能出数（`wisdom-light` + 3.0 V rail），但没有接到 gsd-power 的环境光调光 |
+| 自动亮度 | **已可用**：光感 VEML3328（`wisdom-light`）→ `iio-sensor-proxy` → Phosh 0.59 原生自动亮度（9 档分桶），不用改 rootfs，见 §14 |
 | 导出/同步 | 无 syncthing/rsync 服务；只能 ssh/scp 或拔 microSD |
 
 可装的包（ALARM `extra`，aarch64 已确认存在）：
@@ -110,7 +110,7 @@
    - 验收：默认开机 `v4l2-ctl --list-devices` 有 decoder；无视频时 `/sys/kernel/debug/pm_genpd`（或 clk summary）MFC 关。
 10. **按场景的功率档**
     - PPD 在这台机器是空壳：要么给 `power-profiles-daemon` 写一个基于 `wisdom-dvfs`/`wisdom-pen` 的占位 platform driver，要么写个 30 行的 `wisdom-profile` 服务，切三组：`notes`（GPU 上限 500 MHz、A73 上限 1.4 GHz）、`draw`（全速）、`video`（GPU 845 MHz、CPU 不限制）。Phosh 快捷设置能调 PPD 的话可复用其 UI。
-    - 自动亮度：把 `iio-sensor-proxy` 的 light 接到 gsd-power ambient（`org.gnome.settings-daemon.plugins.power ambient-enabled=true`），或 phosh 自带自动亮度开关，实测 40–45 lux 基线下是否可用。
+    - 自动亮度：把 `iio-sensor-proxy` 的 light 接到 gsd-power ambient（`org.gnome.settings-daemon.plugins.power ambient-enabled=true`），或 phosh 自带自动亮度开关，实测 40–45 lux 基线下是否可用。（2026-12-31 核实：Phosh 0.59 自带分桶自动亮度直接可用，见 §14）
 11. **横竖屏**
     - Phosh 自带自动旋转开关；检查 `iio-sensor-proxy` 只凭加速度计翻转是否足够稳，必要时加"仅笔记 app 横屏"的固定旋转策略（`wlr-randr`/phoc output transform）。
 
@@ -656,3 +656,55 @@ about:support 原始数据，测试用 profile 与日志已清理。
     网格正常启动不受影响。
 - 局限：10 fps 取景；最近邻放大略糊；低光噪点大；暂无对焦/闪光灯/录像。
   GNOME Camera（Flatpak）和 Webcamoid 仍无法使用这两个 raw sensor。
+
+## 14. 自动亮度：光感 VEML3328 → Phosh（2026-12-31 23:40）
+
+结论：**传感器、驱动、代理、Phosh 原生自动亮度全都在，不用写新代码就能用**；本轮只做了核实、排障恢复和记录。
+
+### 链路
+
+- 传感器：VEML3328（overlay `light.dtbo` 里挂在 bit-banged `i2c-light` 0x10，驱动
+  `wisdom-light.c`），IIO 设备 `/sys/bus/iio/devices/iio:device1`（`name=veml3328`），
+  只有 `in_illuminance_input` 一个属性，已是 lux（驱动自动切增益换算，读一次约 0.22 s）。
+  桌面台灯下实测 72–82 lux（文档旧记的 40–45 lux 是更暗环境）；读数与屏幕亮度无关，无自反馈。
+- `iio-sensor-proxy 3.9`（运行中）：udev 规则 `TEST=="in_illuminance_input"` 标成 `iio-poll-als`，
+  每 0.8 s 读一次；DBus `net.hadess.SensorProxy`：`HasAmbientLight=true`、`LightLevelUnit=lux`、
+  `LightLevel` 跟随（78→80→82）。SSH 里跑 `monitor-sensor --light` 会被 polkit 拒
+  `Sensor claim not allowed`（不是本地活动会话），看数值用
+  `busctl --system get-property net.hadess.SensorProxy /net/hadess/SensorProxy net.hadess.SensorProxy LightLevel`。
+- Phosh 0.59 原生实现：`ambient.c` 在 `org.gnome.settings-daemon.plugins.power ambient-enabled`
+  （默认 **true**）为真时 `ClaimLight`；收到 `light-level` 后由 `brightness-manager.c` 的
+  `auto-brightness-bucket.c` 按 9 档分桶（Microsoft 式）：0–10 lux→10%，5–50→25%，15–100→40%，
+  60–300→55%，150–400→70%，250–650→85%，350–2000→100%，1000–7000→115%，5000–10000→130%；
+  桶边界重叠（60–100 lux 既可能是 40% 也可能是 55%，看从哪边进）。过渡每步 150/400 ms、最长 4 s。
+  自动亮度开启时快捷设置亮度滑块变成偏移 `mobi.phosh.shell.brightness auto-brightness-offset`
+  （double，−0.5..+0.5，默认 0）；亮度页在 `has-ambient-light` 为真时显示自动亮度开关，绑定的也是 `ambient-enabled`。
+- 背光：`/sys/class/backlight/14870000.dsi.0`（max 255，`scale=non-linear`），Phosh 在该模式下
+  直接把相对亮度线性映射到原始档位（min≈2）：40%→103，55%→141。闲置变暗
+  （`idle-dim=true`、`idle-brightness=30`）会临时压到 78，触屏后回到自动亮度目标 141（实测）。
+
+### 上机验证
+
+- 排查前状态：`ambient-enabled=true`、`HasAmbientLight=true`，但 `LightLevel` 一直 0、自动亮度不生效
+  （应该是当天 18:02 重启 LightDM 会话后遗留的状态：phosh 没报 claim 失败 warning，却也没开始轮询）。
+  把 `ambient-enabled` 关再开一次立刻恢复：`LightLevel=78`，背光 78→103（40% 桶）。
+- 随后依次重启 `iio-sensor-proxy`、重启 LightDM、整机 reboot，三次都自动 `ClaimLight` 并每 0.8 s
+  持续读数，开机后背光 141（55% 桶）；点一下屏幕（退出 idle dim）也回到 141。说明冷启动链路正常，
+  之前卡住是偶态，恢复办法就是开关一次自动亮度。
+- 排查时临时加过 `/etc/systemd/system/iio-sensor-proxy.service.d/debug.conf`（`G_MESSAGES_DEBUG=all`），
+  日志确认了 `Handling driver refcounting method 'ClaimLight'`、`Light read from iio:device1: ...`、
+  `Emitted light changed: ...`；**验证完已删除**并重启代理，phosh 自动重新 claim，`LightLevel` 71–72、
+  背光 141 正常。
+- 尚未做物理遮光测试（挡光/照光看桶切换）：需要平板旁的人配合；临时再加一次 debug drop-in
+  或直接看 `LightLevel` 与 `/sys/class/backlight/14870000.dsi.0/brightness` 即可。
+
+### 使用与可改进
+
+- `ambient-enabled` 默认 true，rootfs 无需改动；不想要就快捷设置亮度页关掉，或
+  `gsettings set org.gnome.settings-daemon.plugins.power ambient-enabled false`。
+- 80 lux 桌面照度在重叠桶里：上电第一次 `on_ambient_claimed` 可能先读到缓存 0 落 10% 桶再升，
+  或按初始 55% 桶直接 141；觉得偏亮/偏暗用 offset 调（`gsettings set mobi.phosh.shell.brightness auto-brightness-offset 0.05`）。
+- 想更稳可给 phosh 的 `ambient.c` 打补丁：claim 后读数长期为 0 或 claim 失败时重试；修
+  `on_ambient_claimed` 里可能先拿到缓存 0 的竞态。
+- 同一个 `iio-sensor-proxy` 的加速度计（`lis2ds12`，`iio:device0`）也正常：`HasAccelerometer=true`、
+  `AccelerometerOrientation` 随姿态更新，Phosh 自带自动旋转开关可用（无陀螺，仅四方向，切换有延迟）。
