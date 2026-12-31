@@ -563,3 +563,50 @@
 （探针接受 NM12/NM21，且 V4L2 路径接受软件拷贝帧或 FFmpeg 增加 DRM_PRIME
 输出），收益不抵成本。平板侧仅多装了一个 `wl-clipboard` 用于读取
 about:support 原始数据，测试用 profile 与日志已清理。
+
+## 12. 屏幕键盘隐藏键 + 相机应用核实（2026-12-31 17:35）
+
+### 12.1 屏幕键盘隐藏
+
+- 反馈“屏幕键盘没得隐藏”：wvkbd 本身没有收起键，之前只能靠应用列表里的
+  “屏幕键盘”图标切换。
+- 改动：
+  - `patches/wvkbd/0001-wvkbd-margin-bottom-and-hide-key.patch`（合并原
+    margin-bottom 补丁）：`keyboard.h` 新增 `Hide` key_type；`main.c` 在
+    触摸/指针按到 Hide 键时 `hide()`、flush 后退出进程；`layout.mobintl.h`
+    在三个主布局（`keys_full`、`keys_full_wide`、`keys_landscape`）的底部行把
+    `Cmp` 换成 `Hide`（宽度不变）。
+  - `wisdom-osk`：wvkbd 只在可见时存在。进程不存在时 `--show`/`toggle`
+    启动可见实例，`--hide` 无操作；进程存在时 `show` 发 SIGUSR2，
+    `hide`/`toggle` 发 SIGTERM（退出）。
+  - `wisdom-osk-daemon`：规则增加 `Reset`；wvkbd 不在运行且收到 Reset 时
+    重新 `--show`（隐藏后点同一个已聚焦文本框，GTK 大部分控件会调 fcitx
+    `Reset`，这样键盘能回来）。FocusIn 仍负责新焦点弹出，FocusOut/DestroyIC
+    延迟 0.25 s 后收起。
+- 行为与限制（上机实测）：
+  - mousepad 点文本框 → 键盘自动弹出，底部行第二个键是 **Hide**（原 Cmp
+    位置，底行坐标约 x=240,y=1026）→ 点击后键盘消失、wvkbd 进程退出；
+    再点同一个文本框 → Reset 触发，键盘重新弹出。
+  - Phosh 搜索框聚焦弹键盘、点 Hide 收起正常；但再次点击已经聚焦的搜索框
+    不会产生 fcitx FocusIn/Reset（dbus-monitor 实测无调用），需先点 Home
+    条再点搜索框（FocusOut→FocusIn），或用“屏幕键盘”图标。
+  - `wisdom-osk toggle` 命令行实测可收起/重新显示。
+
+### 12.2 相机应用核实（Flatpak GNOME Camera / Webcamoid）
+
+- 平板已通过 Flatpak 安装 `org.gnome.Snapshot` 51.0（GNOME Camera）和
+  `io.github.webcamoid.Webcamoid` 10.0.0。
+- GNOME Camera：启动后显示 “No Camera Found / Connect a camera device”；
+  日志显示它经 portal 成功调用 `org.freedesktop.portal.Camera:OpenPipeWireRemote`，
+  但随后找不到可用流。Flatpak 权限只有 `devices=dri;`（沙盒内看不到
+  `/dev/video*`）。PipeWire 里只有 `v4l2_input.platform-*.csis` 的
+  `Video/Source` 原始节点。
+- Webcamoid：权限 `devices=all` 能看到 `/dev/video0`（s5p-mfc-dec，不是
+  相机）、`/dev/video1`（CSIS0）、`/dev/video2`（CSIS1），但日志对两个
+  sensor 的所有格式都报 `Unknown pixel format BA10 / RG10 / BG10 / GB10`，
+  不支持 10-bit Bayer。
+- 原因：两个 sensor 只出 10-bit Bayer raw，SoC 的 ISP 无驱动（0024 只修了
+  CSIS 格式跟随 sensor），没有 YUV/JPEG 流，标准相机应用无法消费。要用相机
+  需要专门的采集 + 软件去马赛克应用（V4L2 抓 BA10 raw → demosaic →
+  预览/保存）。当前驱动已验证：前置 `/dev/video1` 2592x1944 BA10 GRGR/BGBG
+  默认格式可流，后置 `/dev/video2` 3264x2448。

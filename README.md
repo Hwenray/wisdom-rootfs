@@ -53,7 +53,9 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   cannot host a GTK xdg_popup; without it the entry lost IM focus half a
   second after the first pinyin key).
 - `patches/wvkbd/` — wvkbd: `--margin-bottom` and wlr-layer-shell v4 so the
-  keyboard can run on the overlay layer with the bottom home-bar strip free.
+  keyboard can run on the overlay layer with the bottom home-bar strip free,
+  plus a Hide key (replaces Compose in the Full/FullWide/Landscape layouts)
+  that dismisses and exits the keyboard.
 - `patches/fcitx5-gtk/` — fcitx5-gtk 5.1.8: optional layer-shell candidate
   window enabled by `FCITX_GTK_LAYER_POPUP`.
 - `scripts/build-phoc.sh`, `scripts/build-phosh.sh` — build the patched
@@ -107,12 +109,14 @@ The tablet's rootfs is **Arch Linux ARM (aarch64)**. From scratch:
    squeekboard and bypass the IM modules), the session gets
    `GTK_IM_MODULE=fcitx`, `QT_IM_MODULE=fcitx`,
    `QT_IM_MODULES=fcitx;wayland;ibus`, `XMODIFIERS=@im=fcitx`, and wvkbd
-   starts hidden on the overlay layer with `--margin-bottom 48` (over
+   runs on the overlay layer with `--margin-bottom 48` (over
    Phosh's home screen, leaving the home-bar strip for the overview gesture).
-   `wisdom-osk-daemon` watches fcitx5 `InputContext1` FocusIn/FocusOut on the
-   session bus and shows/hides wvkbd, so tapping any text field (including
-   Phosh's app-grid search) pops the keyboard; the "屏幕键盘" launcher still
-   toggles it. wvkbd types through zwp_virtual_keyboard_v1 so the focused
+   `wisdom-osk-daemon` watches fcitx5 `InputContext1` FocusIn/FocusOut/Reset
+   on the session bus and starts/stops wvkbd: tapping a text field (including
+   Phosh's app-grid search) pops the keyboard, tapping away hides it, and the
+   Hide key on the keyboard exits it (tap a text field again or the
+   "屏幕键盘" launcher to bring it back). wvkbd types through
+   zwp_virtual_keyboard_v1 so the focused
    app's IM module hands keys to fcitx5; tap a candidate in the fcitx5
    candidate window to commit Chinese text. Verified on the tablet:
    mousepad and Phosh app-grid search (n-i-h-a-o → candidates → tap → 你好).
