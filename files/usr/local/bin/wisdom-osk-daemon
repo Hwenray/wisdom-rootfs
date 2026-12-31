@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+# Show the wvkbd on-screen keyboard when a text field takes input-method
+# focus, and hide it when no text field is focused.
+#
+# GTK/Qt apps use the fcitx input-method module (GTK_IM_MODULE=fcitx and
+# friends), so they never enable wl text-input-v3. That means neither
+# wvkbd's --auto nor squeekboard sees them: Phosh's app-grid search field
+# (Phosh runs as a layer-shell client with the same environment) would get
+# no keyboard at all. fcitx5, however, exports one
+# org.fcitx.Fcitx.InputContext1 object per client and the client calls
+# FocusIn() / FocusOut() / DestroyIC() on it whenever a text field gains or
+# loses focus. Watch those calls on the session bus and drive wisdom-osk.
+import os
+import select
+import subprocess
+import sys
+import time
+
+OSK = "/usr/local/bin/wisdom-osk"
+IFACE = "org.fcitx.Fcitx.InputContext1"
+RULES = [
+    "type='method_call',interface='%s',member='FocusIn'" % IFACE,
+    "type='method_call',interface='%s',member='FocusOut'" % IFACE,
+    "type='method_call',interface='%s',member='DestroyIC'" % IFACE,
+]
+HIDE_DELAY = 0.25
+
+
+def osk(*args):
+    try:
+        subprocess.run([OSK, *args], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=3)
+    except Exception:
+        pass
+
+
+def start_monitor():
+    env = dict(os.environ)
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS",
+                   "unix:path=/run/user/%d/bus" % os.getuid())
+    return subprocess.Popen(
+        ["dbus-monitor", "--session", *RULES],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, env=env, text=True, bufsize=1)
+
+
+def path_of(line):
+    try:
+        rest = line.split("path=", 1)[1]
+        return rest.split(";", 1)[0]
+    except IndexError:
+        return None
+
+
+def main():
+    # Make sure the keyboard exists (started hidden) before watching.
+    osk("--autostart")
+    active = set()
+    hide_at = None
+    proc = None
+    while True:
+        if proc is None or proc.poll() is not None:
+            proc = start_monitor()
+            active.clear()
+            hide_at = None
+        timeout = 0.5
+        if hide_at is not None:
+            timeout = max(0.01, min(timeout, hide_at - time.time()))
+        r, _, _ = select.select([proc.stdout], [], [], timeout)
+        if r:
+            line = proc.stdout.readline()
+            if not line:
+                proc.wait()
+                proc = None
+                time.sleep(0.3)
+                continue
+            if "member=FocusIn" in line:
+                p = path_of(line)
+                if p:
+                    active.add(p)
+                hide_at = None
+                osk("--show")
+            elif "member=FocusOut" in line or "member=DestroyIC" in line:
+                p = path_of(line)
+                if p:
+                    active.discard(p)
+                if not active:
+                    hide_at = time.time() + HIDE_DELAY
+        elif hide_at is not None and time.time() >= hide_at:
+            hide_at = None
+            if not active:
+                osk("--hide")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

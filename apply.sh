@@ -103,6 +103,7 @@ install -m 644 "$here/files/usr/share/applications/bili.desktop" \
 # zwp_virtual_keyboard_v1 so the app's IM module hands the keys to fcitx5.
 # The wvkbd binary itself is built by scripts/build-wvkbd.sh.
 install -m 755 "$here/files/usr/local/bin/wisdom-osk" /usr/local/bin/wisdom-osk
+install -m 755 "$here/files/usr/local/bin/wisdom-osk-daemon" /usr/local/bin/wisdom-osk-daemon
 install -m 644 "$here/files/usr/share/applications/wisdom-osk.desktop" \
 	/usr/share/applications/wisdom-osk.desktop
 install -m 644 "$here/files/etc/xdg/autostart/wisdom-osk.desktop" \

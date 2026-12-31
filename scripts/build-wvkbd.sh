@@ -33,6 +33,13 @@ else
 fi
 src=$(find "$work" -maxdepth 2 -name main.c -printf '%h\n' | head -n 1)
 [ -n "$src" ] || { echo "wvkbd source not found in $work" >&2; exit 1; }
+# Add --margin-bottom (layer-shell bottom margin, used by wisdom-osk to leave
+# the bottom strip free for Phosh's home bar) and bind wlr-layer-shell v4 so
+# set_margin is available.
+if ! grep -q margin_bottom "$src/main.c"; then
+	patch -d "$src" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/wvkbd/0001-wvkbd-add-margin-bottom.patch"
+fi
 cd "$src"
 # scdoc is only needed for the man page; the binary is linked before it.
 make -j"${JOBS:-3}" wvkbd-mobintl 2>&1 | tail -5 || {

@@ -9,12 +9,15 @@
 # window, and tapping a candidate commits the Chinese text. Verified on the
 # SM-P200: touch taps n-i-h-a-o -> candidates -> tap -> 你好 in the app.
 #
-# wvkbd runs on the "top" layer, below Phosh's overlay (home bar / overview),
-# so a bottom-edge swipe still opens the overview while the keyboard is up.
+# wvkbd runs on the "overlay" layer so it is above Phosh's home screen /
+# app grid (also a top-layer surface), which is required to type into the
+# app-grid search field. --margin-bottom leaves the bottom strip free for
+# Phosh's home bar, so a bottom-edge swipe still opens the overview.
 #
 # usage: wisdom-osk [toggle|--autostart|--show|--hide]
 set -u
 BIN=/usr/local/bin/wvkbd-mobintl
+MARGIN=48
 case "${1:-toggle}" in
 	--autostart) mode=hidden ;;
 	--show) mode=show ;;
@@ -41,11 +44,11 @@ fi
 case "$mode" in
 	hide) exit 0 ;;
 	hidden)
-		"$BIN" --hidden --no-popup --wayland-layer top --non-exclusive \
-			-L 300 -H 340 >/dev/null 2>&1 &
+		"$BIN" --hidden --no-popup --wayland-layer overlay --non-exclusive \
+			-L 300 -H 340 --margin-bottom "$MARGIN" >/dev/null 2>&1 &
 		;;
 	*)
-		"$BIN" --no-popup --wayland-layer top --non-exclusive \
-			-L 300 -H 340 >/dev/null 2>&1 &
+		"$BIN" --no-popup --wayland-layer overlay --non-exclusive \
+			-L 300 -H 340 --margin-bottom "$MARGIN" >/dev/null 2>&1 &
 		;;
 esac

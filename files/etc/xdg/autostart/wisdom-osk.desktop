@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=wvkbd on-screen keyboard
-Comment=Start wvkbd hidden; toggled from the 屏幕键盘 launcher
-Exec=/usr/local/bin/wisdom-osk --autostart
+Comment=Start the keyboard daemon (wvkbd + auto show on text focus)
+Exec=/usr/local/bin/wisdom-osk-daemon
 Icon=input-keyboard-symbolic
 Terminal=false
 NoDisplay=true
