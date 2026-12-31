@@ -38,7 +38,8 @@ fi
 # matching profile (pinyin first, keyboard-us second) goes to the alarm
 # user below; wvkbd is the on-screen keyboard (see wisdom-osk).
 for kv in GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx 'QT_IM_MODULES=fcitx;wayland;ibus' \
-	XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx GLFW_IM_MODULE=ibus; do
+	XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx GLFW_IM_MODULE=ibus \
+	FCITX_GTK_LAYER_POPUP=1; do
 	k=${kv%%=*}
 	grep -q "^$k=" /etc/environment 2>/dev/null || printf '%s\n' "$kv" >> /etc/environment
 done
@@ -114,8 +115,10 @@ install -m 644 "$here/files/etc/xdg/autostart/org.fcitx.Fcitx5.desktop" \
 	/etc/xdg/autostart/org.fcitx.Fcitx5.desktop
 if id alarm >/dev/null 2>&1; then
 	home=$(getent passwd alarm | cut -d: -f6)
-	install -d -m 700 "$home/.config/fcitx5"
+	install -d -m 700 "$home/.config/fcitx5" "$home/.config/fcitx5/conf"
 	install -m 600 "$here/files/etc/fcitx5/profile" "$home/.config/fcitx5/profile"
+	install -m 600 "$here/files/etc/fcitx5/classicui.conf" \
+		"$home/.config/fcitx5/conf/classicui.conf"
 	chown -R alarm:alarm "$home/.config/fcitx5"
 fi
 

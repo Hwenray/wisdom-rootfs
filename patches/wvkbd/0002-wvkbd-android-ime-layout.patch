@@ -1,0 +1,557 @@
+diff --git a/config.mobintl.h b/config.mobintl.h
+index fd6591a..753e72b 100644
+--- a/config.mobintl.h
++++ b/config.mobintl.h
+@@ -1,8 +1,8 @@
+ #ifndef config_h_INCLUDED
+ #define config_h_INCLUDED
+ 
+-#define DEFAULT_FONT "Sans 14"
+-#define DEFAULT_ROUNDING 5
++#define DEFAULT_FONT "Sans 18"
++#define DEFAULT_ROUNDING 9
+ #define SHIFT_SPACE_IS_TAB
+ static const int transparency = 255;
+ 
+diff --git a/keyboard.c b/keyboard.c
+index ea3be7e..77aefc0 100644
+--- a/keyboard.c
++++ b/keyboard.c
+@@ -349,7 +349,17 @@ kbd_unpress_key(struct kbd *kb, uint32_t time)
+             zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, AltGr, WL_KEYBOARD_KEY_STATE_RELEASED);
+         }
+ 
+-        if (unlatch_shift||unlatch_ctrl||unlatch_alt||unlatch_super||unlatch_altgr||unlatch_tab) {
++        // A key pressed with .code_mod (e.g. "中/英" = Ctrl+Space) forces
++        // its modifier only while held. Release it here; the old code only
++        // tracked modifiers latched in kb->mods and left this one stuck.
++        bool code_mod = kb->last_press->code_mod != 0;
++        if (code_mod) {
++            zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time,
++                                             kb->last_press->code_mod,
++                                             WL_KEYBOARD_KEY_STATE_RELEASED);
++        }
++
++        if (unlatch_shift||unlatch_ctrl||unlatch_alt||unlatch_super||unlatch_altgr||unlatch_tab||code_mod) {
+             zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
+         }
+ 
+@@ -414,6 +424,20 @@ kbd_motion_key(struct kbd *kb, uint32_t time, uint32_t x, uint32_t y)
+     kbd_clear_last_popup(kb);
+ }
+ 
++// Leaving the letters page (Layout / BackLayer) drops a latched one-shot
++// Shift: on the ?123 pages there is no Shift key and Copy keys use
++// shift_code, so a stale Shift would turn symbols into U+0000.
++static void
++kbd_clear_shift_latch(struct kbd *kb, uint32_t time)
++{
++    if (kb->mods & Shift) {
++        kb->mods ^= Shift;
++        zwp_virtual_keyboard_v1_key_mods(kb->vkbd, time, Shift,
++                                         WL_KEYBOARD_KEY_STATE_RELEASED);
++        zwp_virtual_keyboard_v1_modifiers(kb->vkbd, kb->mods, 0, 0, 0);
++    }
++}
++
+ void
+ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
+ {
+@@ -497,6 +521,7 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
+         break;
+     case Layout:
+         // switch to the layout determined by the key
++        kbd_clear_shift_latch(kb, time);
+         kbd_switch_layout(kb, k->layout, kbd_get_layer_index(kb, k->layout));
+         // reset previous layout to default/first so we don't get any weird
+         // cycles
+@@ -527,6 +552,7 @@ kbd_press_key(struct kbd *kb, struct key *k, uint32_t time)
+     case BackLayer: // triggered when "Abc" keys are pressed
+         // switch to the last active alphabetical layout
+         if (kb->last_abc_layout) {
++            kbd_clear_shift_latch(kb, time);
+             kb->compose = 0;
+             kbd_switch_layout(kb, kb->last_abc_layout, kb->last_abc_index);
+             // reset previous layout to default/first so we don't get any weird
+diff --git a/layout.mobintl.h b/layout.mobintl.h
+index ef2b8b2..e80c628 100644
+--- a/layout.mobintl.h
++++ b/layout.mobintl.h
+@@ -6,7 +6,7 @@
+ #define KBD_PIXEL_LANDSCAPE_HEIGHT 120
+ 
+ /* spacing around each key */
+-#define KBD_KEY_BORDER 2
++#define KBD_KEY_BORDER 3
+ 
+ /* layout declarations */
+ enum layout_id {
+@@ -100,7 +100,7 @@ static struct layout layouts[NumLayouts] = {
+   [Hebrew] = {keys_hebrew, "hebrew", "hebrew", true},
+   [Emoji] = {keys_emoji, "latin", "emoji", false},
+   [Nav] = {keys_nav, "latin", "nav", false},
+-  [Landscape] = {keys_landscape, "latin", "landscape", true},
++  [Landscape] = {keys_full, "latin", "landscape", true},
+   [LandscapeSpecial] = {keys_landscape_special, "latin", "landscapespecial", true},
+   [ComposeA] = {keys_compose_a, "latin"},
+   [ComposeE] = {keys_compose_e, "latin"},
+@@ -173,30 +173,10 @@ static struct layout layouts[NumLayouts] = {
+  * - layout: layout to switch to when key is pressed
+  */
+ static struct key keys_full[] = {
+-  {"Esc", "Esc", 1.0, Code, KEY_ESC, .scheme = 1},
+-  {"Ctr", "Ctr", 1.0, Mod, Ctrl, .scheme = 1},
+-  {"↑", "↑", 1.0, Code, KEY_UP, .scheme = 1},
+-  {"↓", "↓", 1.0, Code, KEY_DOWN, .scheme = 1},
+-  {"←", "←", 1.0, Code, KEY_LEFT, .scheme = 1},
+-  {"→", "→", 1.0, Code, KEY_RIGHT, .scheme = 1},
+-  {"'", "\"", 1.0, Code, KEY_APOSTROPHE, &layouts[ComposeBracket] },
+-  {"-", "_", 1.0, Code, KEY_MINUS, &layouts[ComposeMath] },
+-  {"/", ">", 1.0, Code, KEY_SLASH,  &layouts[ComposePunctuation] },
+-  {"Tab", "Ins", 1.0, Code, KEY_TAB, .shift_code = KEY_INSERT, .scheme = 1},
+-  {"", "", 0.0, EndRow},
+-
+-  {"1", "!", 1.0, Code, KEY_1},
+-  {"2", "@", 1.0, Code, KEY_2},
+-  {"3", "#", 1.0, Code, KEY_3},
+-  {"4", "$", 1.0, Code, KEY_4},
+-  {"5", "%", 1.0, Code, KEY_5},
+-  {"6", "^", 1.0, Code, KEY_6},
+-  {"7", "&", 1.0, Code, KEY_7},
+-  {"8", "*", 1.0, Code, KEY_8},
+-  {"9", "(", 1.0, Code, KEY_9, &layouts[ComposeBracket]},
+-  {"0", ")", 1.0, Code, KEY_0, &layouts[ComposeBracket]},
+-  {"", "", 0.0, EndRow},
+-
++  // Android-style IME:layout: three rows of QWERTY plus a function row with
++  // big keys (one key per letter, wide space bar, ?123 symbols page, 中/英
++  // language toggle, Hide and Enter). No Esc/Ctrl/arrow row and no number
++  // row: digits and symbols live on the ?123 page like on a phone.
+   {"q", "Q", 1.0, Code, KEY_Q, &layouts[Emoji]},
+   {"w", "W", 1.0, Code, KEY_W, &layouts[ComposeW]},
+   {"e", "E", 1.0, Code, KEY_E, &layouts[ComposeE]},
+@@ -233,12 +213,15 @@ static struct key keys_full[] = {
+   {"⌫", "⌫", 1.5, Code, KEY_BACKSPACE, .scheme = 1},
+   {"", "", 0.0, EndRow},
+ 
+-  {"⌨͕", "⌨͔", 1.5, NextLayer, .scheme = 1},
+-  {"Hide", "Hide", 1.0, Hide, .scheme = 1},
+-  {",", "'", 1.0, Code, KEY_COMMA, &layouts[ComposeMath]},
+-  {"", "Tab", 4.0, Code, KEY_SPACE},
+-  {".", "?", 1.0, Code, KEY_DOT, &layouts[ComposePunctuation]},
+-  {"Enter", "Enter", 1.5, Code, KEY_ENTER, .scheme = 1},
++  {"?123", "?123", 1.4, Layout, 0, &layouts[Special], .scheme = 1},
++  // Ctrl+Space is fcitx5's TriggerInputMethod hotkey: switches between
++  // pinyin and keyboard-us without leaving the keyboard.
++  {"中/英", "中/英", 1.0, Code, KEY_SPACE, 0, Ctrl, .scheme = 1},
++  {",", "'", 0.9, Code, KEY_COMMA},
++  {"", "", 3.2, Code, KEY_SPACE},
++  {".", "?", 0.9, Code, KEY_DOT},
++  {"Hide", "Hide", 0.9, Hide, .scheme = 1},
++  {"⏎", "⏎", 1.2, Code, KEY_ENTER, .scheme = 1},
+ 
+   /* end of layout */
+   {"", "", 0.0, Last},
+@@ -318,19 +301,11 @@ static struct key keys_full_wide[] = {
+   {"", "", 0.0, Last},
+ };
+ 
++// ?123 page: digits and common symbols, Android IME style. Symbols that are
++// not plain keycodes use Copy (a temporary keymap with the unicode keysym),
++// so the label is always exactly what gets typed (and fcitx5 pinyin still
++// converts ASCII punctuation to full-width in Chinese mode).
+ static struct key keys_special[] = {
+-  {"Esc", "Esc", 1.0, Code, KEY_ESC, .scheme = 1},
+-  {"Alt", "Alt", 1.0, Mod, Alt, .scheme = 1},
+-  {"↑", "↑", 1.0, Code, KEY_UP, .scheme = 1},
+-  {"↓", "↓", 1.0, Code, KEY_DOWN, .scheme = 1},
+-  {"←", "←", 1.0, Code, KEY_LEFT, .scheme = 1},
+-  {"→", "→", 1.0, Code, KEY_RIGHT, .scheme = 1},
+-  {"⇈", "⇈", 1.0, Code, KEY_PAGEUP, .scheme = 1},
+-  {"⇊", "⇊", 1.0, Code, KEY_PAGEDOWN, .scheme = 1},
+-  {"⇤", "⇤", 1.0, Code, KEY_HOME, .scheme = 1},
+-  {"⇥", "⇥", 1.0, Code, KEY_END, .scheme = 1},
+-  {"", "", 0.0, EndRow},
+-
+   {"1", "!", 1.0, Code, KEY_1},
+   {"2", "@", 1.0, Code, KEY_2},
+   {"3", "#", 1.0, Code, KEY_3},
+@@ -339,92 +314,90 @@ static struct key keys_special[] = {
+   {"6", "^", 1.0, Code, KEY_6},
+   {"7", "&", 1.0, Code, KEY_7},
+   {"8", "*", 1.0, Code, KEY_8},
+-  {"9", "(", 1.0, Code, KEY_9, &layouts[ComposeBracket]},
+-  {"0", ")", 1.0, Code, KEY_0, &layouts[ComposeBracket]},
+-  {"", "", 0.0, EndRow},
+-
+-  {"CpL", "CpL", 1.0, Mod, CapsLock, .scheme = 1},
+-  {"Sup", "Sup", 1.0, Mod, Super, .scheme = 1},
+-  {"`", "~", 1.0, Code, KEY_GRAVE},
+-  {"'", "\"", 1.0, Code, KEY_APOSTROPHE},
+-  {"-", "_", 1.0, Code, KEY_MINUS},
+-  {"=", "+", 1.0, Code, KEY_EQUAL},
+-  {"[", "{", 1.0, Code, KEY_LEFTBRACE},
+-  {"]", "}", 1.0, Code, KEY_RIGHTBRACE},
+-  {"\\", "|", 1.0, Code, KEY_BACKSLASH},
+-  {"Del", "Del", 1.0, Code, KEY_DELETE, .scheme = 1},
++  {"9", "(", 1.0, Code, KEY_9},
++  {"0", ")", 1.0, Code, KEY_0},
+   {"", "", 0.0, EndRow},
+ 
+-  {"⇧", "⇫", 2.0, Mod, Shift, .scheme = 1},
+-  {";", ":", 1.0, Code, KEY_SEMICOLON},
+-  {"/", ">", 1.0, Code, KEY_SLASH},
+-  {"<", "«", 1.0, Code, KEY_COMMA, 0, AltGr},
+-  {">", "»", 1.0, Code, KEY_DOT, 0, AltGr},
+-  {"¡", "¿", 1.0, Code, KEY_MENU},
+-  {"🙂", "🙂", 1.0, Layout, 0, &layouts[Emoji]},
+-  {"AGr", "AGr", 1.0, Mod, AltGr, .scheme = 1},
+-  {"⌫", "⌫", 1.0, Code, KEY_BACKSPACE, .scheme = 1},
++  {"-", "-", 1.0, Copy, 0x002D},
++  {"/", "/", 1.0, Copy, 0x002F},
++  {":", ":", 1.0, Copy, 0x003A},
++  {";", ";", 1.0, Copy, 0x003B},
++  {"(", "(", 1.0, Copy, 0x0028},
++  {")", ")", 1.0, Copy, 0x0029},
++  {"¥", "¥", 1.0, Copy, 0x00A5},
++  {"&", "&", 1.0, Copy, 0x0026},
++  {"@", "@", 1.0, Copy, 0x0040},
++  {"\"", "\"", 1.0, Copy, 0x0022},
++  {"", "", 0.0, EndRow},
++
++  {"#+=", "#+=", 1.4, Layout, 0, &layouts[SpecialPad], .scheme = 1},
++  {"*", "*", 1.0, Copy, 0x002A},
++  {"'", "'", 1.0, Copy, 0x0027},
++  {"!", "!", 1.0, Copy, 0x0021},
++  {"?", "?", 1.0, Copy, 0x003F},
++  {"，", "，", 1.0, Copy, 0xFF0C},
++  {"。", "。", 1.0, Copy, 0x3002},
++  {"⌫", "⌫", 1.5, Code, KEY_BACKSPACE, .scheme = 1},
+   {"", "", 0.0, EndRow},
+ 
+-  {"Abc", "Abc", 1.0, BackLayer, .scheme = 1},
+-  {"⌨͕", "⌨͔", 1.0, NextLayer, .scheme = 1},
+-  {",", "'", 1.0, Code, KEY_COMMA, &layouts[ComposeMath]},
+-  {"", "Tab", 4.0, Code, KEY_SPACE},
+-  {".", "?", 1.0, Code, KEY_DOT, &layouts[ComposePunctuation]},
+-  {"Enter", "Enter", 2.0, Code, KEY_ENTER, .scheme = 1},
++  {"ABC", "ABC", 1.4, BackLayer, .scheme = 1},
++  {"中/英", "中/英", 1.0, Code, KEY_SPACE, 0, Ctrl, .scheme = 1},
++  {",", "'", 0.9, Code, KEY_COMMA},
++  {"", "", 3.2, Code, KEY_SPACE},
++  {".", "?", 0.9, Code, KEY_DOT},
++  {"Hide", "Hide", 0.9, Hide, .scheme = 1},
++  {"⏎", "⏎", 1.2, Code, KEY_ENTER, .scheme = 1},
+ 
+   /* end of layout */
+   {"", "", 0.0, Last},
+ };
+ 
++// #+= page: more symbols (brackets, math, quotes); "?123" goes back to the
++// first symbols page, ABC back to the letters.
+ static struct key keys_specialpad[] = {
+-  {"⎋", "⎋", 1.0, Code, KEY_ESC, .scheme = 1},
+-  {"↑", "↑", 1.0, Code, KEY_UP, .scheme = 1},
+-  {"⇈", "⇈", 1.0, Code, KEY_PAGEUP, .scheme = 1},
+-  {"`", "~", 1.0, Code, KEY_GRAVE},
+-  {"\\", "|", 1.0, Code, KEY_BACKSLASH},
+-  {"/", ">", 1.0, Code, KEY_SLASH},
+-  {"1", "!", 1.0, Code, KEY_1},
+-  {"2", "@", 1.0, Code, KEY_2},
+-  {"3", "#", 1.0, Code, KEY_3},
+-  {"⌦", "⌦", 1.0, Code, KEY_DELETE, .scheme = 1},
+-  {"", "", 0.0, EndRow},
+-  //{"Tab", "Tab", 1.0, Code, KEY_TAB, .scheme = 1},
+-  {"←", "←", 1.0, Code, KEY_LEFT, .scheme = 1},
+-  {"", "↹", 1.0, Code, KEY_SPACE},
+-  {"→", "→", 1.0, Code, KEY_RIGHT, .scheme = 1},
+-  {".", "?", 1.0, Code, KEY_DOT},
+-  {"[", "{", 1.0, Code, KEY_LEFTBRACE},
+-  {"]", "}", 1.0, Code, KEY_RIGHTBRACE},
+-  {"4", "$", 1.0, Code, KEY_4},
+-  {"5", "%", 1.0, Code, KEY_5},
+-  {"6", "^", 1.0, Code, KEY_6},
+-  {"'", "\"", 1.0, Code, KEY_APOSTROPHE},
+-  {"", "", 0.0, EndRow},
+-  {"⇧", "⇫", 1.0, Mod, Shift, .scheme = 1},
+-  {"↓", "↓", 1.0, Code, KEY_DOWN, .scheme = 1},
+-  {"⇊", "⇊", 1.0, Code, KEY_PAGEDOWN, .scheme = 1},
+-  {";", ":", 1.0, Code, KEY_SEMICOLON},
+-  {"<", "«", 1.0, Code, KEY_COMMA, 0, AltGr},
+-  {">", "»", 1.0, Code, KEY_DOT, 0, AltGr},
+-  {"7", "&", 1.0, Code, KEY_7},
+-  {"8", "*", 1.0, Code, KEY_8},
+-  {"9", "(", 1.0, Code, KEY_9},
+-  {"⌫", "⌫", 1.0, Code, KEY_BACKSPACE, .scheme = 1},
++  {"~", "~", 1.0, Copy, 0x007E},
++  {"\\", "\\", 1.0, Copy, 0x005C},
++  {"|", "|", 1.0, Copy, 0x007C},
++  {"<", "<", 1.0, Copy, 0x003C},
++  {">", ">", 1.0, Copy, 0x003E},
++  {"[", "[", 1.0, Copy, 0x005B},
++  {"]", "]", 1.0, Copy, 0x005D},
++  {"{", "{", 1.0, Copy, 0x007B},
++  {"}", "}", 1.0, Copy, 0x007D},
++  {"=", "=", 1.0, Copy, 0x003D},
++  {"", "", 0.0, EndRow},
++
++  {"+", "+", 1.0, Copy, 0x002B},
++  {"-", "-", 1.0, Copy, 0x002D},
++  {"_", "_", 1.0, Copy, 0x005F},
++  {"*", "*", 1.0, Copy, 0x002A},
++  {"/", "/", 1.0, Copy, 0x002F},
++  {"%", "%", 1.0, Copy, 0x0025},
++  {"^", "^", 1.0, Copy, 0x005E},
++  {"$", "$", 1.0, Copy, 0x0024},
++  {"#", "#", 1.0, Copy, 0x0023},
++  {"€", "€", 1.0, Copy, 0x20AC},
++  {"", "", 0.0, EndRow},
++
++  {"?123", "?123", 1.4, Layout, 0, &layouts[Special], .scheme = 1},
++  {"°", "°", 1.0, Copy, 0x00B0},
++  {"《", "《", 1.0, Copy, 0x300A},
++  {"》", "》", 1.0, Copy, 0x300B},
++  {"“", "“", 1.0, Copy, 0x201C},
++  {"”", "”", 1.0, Copy, 0x201D},
++  {"‘", "‘", 1.0, Copy, 0x2018},
++  {"’", "’", 1.0, Copy, 0x2019},
++  {"⌫", "⌫", 1.5, Code, KEY_BACKSPACE, .scheme = 1},
+   {"", "", 0.0, EndRow},
+ 
+-  {"⌨͕", "⌨͔", 1.0, NextLayer, .scheme = 1},
+-  {"Ctr", "Ctr", 1.0, Mod, Ctrl, .scheme = 1},
+-  {"Alt", "Alt", 1.0, Mod, Alt, .scheme = 1},
+-  {"Sup", "Sup", 1.0, Mod, Super, .scheme = 1},
++  {"ABC", "ABC", 1.4, BackLayer, .scheme = 1},
++  {"中/英", "中/英", 1.0, Code, KEY_SPACE, 0, Ctrl, .scheme = 1},
++  {",", "'", 0.9, Code, KEY_COMMA},
++  {"", "", 3.2, Code, KEY_SPACE},
++  {".", "?", 0.9, Code, KEY_DOT},
++  {"Hide", "Hide", 0.9, Hide, .scheme = 1},
++  {"⏎", "⏎", 1.2, Code, KEY_ENTER, .scheme = 1},
+ 
+-  {"⇤", "⇤", 1.0, Code, KEY_HOME, .scheme = 1},
+-  {"⇥", "⇥", 1.0, Code, KEY_END, .scheme = 1},
+-  {"-", "_", 1.0, Code, KEY_MINUS},
+-  {"0", ")", 1.0, Code, KEY_0},
+-  {"=", "+", 1.0, Code, KEY_EQUAL},
+-  {"↵", "↵", 1.0, Code, KEY_ENTER, .scheme = 1},
+-  //{",", "'", 1.0, Code, KEY_COMMA},
+   /* end of layout */
+   {"", "", 0.0, Last},
+ };
+diff --git a/main.c b/main.c
+index 603a579..9c5d544 100644
+--- a/main.c
++++ b/main.c
+@@ -82,6 +82,13 @@ static bool bg_alpha_defined = false;
+ static int corner_radius = -1;
+ static int margin_bottom = 0;
+ 
++// Android-style extras: double-tap Shift for Caps Lock, hold Backspace to
++// delete repeatedly, and an "OSK is visible" state file for fcitx5-gtk (it
++// puts the candidate strip right above the keyboard while this file exists).
++static int64_t shift_last_press_ms = 0;
++static bool repeat_active = false;
++static int64_t repeat_next_ms = 0;
++
+ 
+ 
+ /* event handler prototypes */
+@@ -252,6 +259,84 @@ estrdup(const char *s)
+     return p;
+ }
+ 
++static void
++osk_state_write(bool visible)
++{
++    const char *path = getenv("WISDOM_OSK_STATE");
++    if (!path || !*path)
++        return;
++    if (!visible) {
++        unlink(path);
++        return;
++    }
++    FILE *f = fopen(path, "w");
++    if (!f)
++        return;
++    fprintf(f, "%u %u %d\n", normal_height, landscape_height, margin_bottom);
++    fclose(f);
++}
++
++static bool
++key_is_backspace(struct key *k)
++{
++    return k && k->type == Code && k->code == KEY_BACKSPACE;
++}
++
++// Shift as on an Android IME: one tap latches Shift for the next character
++// (wvkbd unlatches it on that key's release), two quick taps turn Caps Lock
++// on, and tapping Shift while Caps Lock is on turns it off and latches Shift
++// once. Returns true when the press was fully handled here.
++static bool
++handle_shift_press(struct key *k, uint32_t time)
++{
++    if (k->type != Mod || k->code != Shift)
++        return false;
++    int64_t now = monotime();
++    if (keyboard.mods & CapsLock) {
++        keyboard.mods &= ~CapsLock;
++        zwp_virtual_keyboard_v1_key(keyboard.vkbd, time, KEY_CAPSLOCK,
++                                    WL_KEYBOARD_KEY_STATE_RELEASED);
++        kbd_press_key(&keyboard, k, time);
++        shift_last_press_ms = 0;
++        return true;
++    }
++    if ((keyboard.mods & Shift) && shift_last_press_ms &&
++        now - shift_last_press_ms < 400) {
++        kbd_press_key(&keyboard, k, time); // unlatches the one-shot Shift
++        keyboard.mods |= CapsLock;
++        zwp_virtual_keyboard_v1_key(keyboard.vkbd, time, KEY_CAPSLOCK,
++                                    WL_KEYBOARD_KEY_STATE_PRESSED);
++        zwp_virtual_keyboard_v1_modifiers(keyboard.vkbd, keyboard.mods, 0, 0,
++                                          0);
++        kbd_draw_layout(&keyboard);
++        shift_last_press_ms = 0;
++        return true;
++    }
++    shift_last_press_ms = now;
++    return false;
++}
++
++static void
++key_repeat_tick(void)
++{
++    if (!repeat_active)
++        return;
++    int64_t now = monotime();
++    if (now < repeat_next_ms)
++        return;
++    if (now - repeat_next_ms > 500) // fell behind (stall): do not burst
++        repeat_next_ms = now;
++    while (now >= repeat_next_ms) {
++        uint32_t t = (uint32_t)(now + keyboard.last_press_offset);
++        // release then press again so clients see a fresh key event
++        zwp_virtual_keyboard_v1_key(keyboard.vkbd, t, KEY_BACKSPACE,
++                                    WL_KEYBOARD_KEY_STATE_RELEASED);
++        zwp_virtual_keyboard_v1_key(keyboard.vkbd, t, KEY_BACKSPACE,
++                                    WL_KEYBOARD_KEY_STATE_PRESSED);
++        repeat_next_ms += 55;
++    }
++}
++
+ void
+ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
+               uint32_t time, struct wl_surface *surface, int32_t id,
+@@ -268,6 +353,7 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
+     touch_y = wl_fixed_to_int(y);
+ 
+     kbd_unpress_key(&keyboard, time);
++    repeat_active = false;
+ 
+     next_key = kbd_get_key(&keyboard, touch_x, touch_y);
+     if (next_key) {
+@@ -278,7 +364,12 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
+             wl_display_flush(display);
+             exit(0);
+         }
+-        kbd_press_key(&keyboard, next_key, time);
++        if (!handle_shift_press(next_key, time))
++            kbd_press_key(&keyboard, next_key, time);
++        if (key_is_backspace(next_key)) {
++            repeat_active = true;
++            repeat_next_ms = monotime() + 450;
++        }
+     } else if (keyboard.compose) {
+         keyboard.compose = 0;
+         kbd_switch_layout(&keyboard, keyboard.prevlayout,
+@@ -294,6 +385,7 @@ wl_touch_up(void *data, struct wl_touch *wl_touch, uint32_t serial,
+         return;
+     }
+ 
++    repeat_active = false;
+     kbd_release_key(&keyboard, time);
+ }
+ 
+@@ -310,6 +402,8 @@ wl_touch_motion(void *data, struct wl_touch *wl_touch, uint32_t time,
+     touch_x = wl_fixed_to_int(x);
+     touch_y = wl_fixed_to_int(y);
+ 
++    if (repeat_active && !key_is_backspace(kbd_get_key(&keyboard, touch_x, touch_y)))
++        repeat_active = false;
+     kbd_motion_key(&keyboard, time, touch_x, touch_y);
+ }
+ 
+@@ -325,6 +419,7 @@ wl_touch_cancel(void *data, struct wl_touch *wl_touch)
+         return;
+     }
+ 
++    repeat_active = false;
+     kbd_release_key(&keyboard, 0);
+ }
+ 
+@@ -384,6 +479,7 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
+     if (cur_press) {
+         kbd_unpress_key(&keyboard, time);
+     } else {
++        repeat_active = false;
+         kbd_release_key(&keyboard, time);
+     }
+ 
+@@ -396,7 +492,12 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
+                 wl_display_flush(display);
+                 exit(0);
+             }
+-            kbd_press_key(&keyboard, next_key, time);
++            if (!handle_shift_press(next_key, time))
++                kbd_press_key(&keyboard, next_key, time);
++            if (key_is_backspace(next_key)) {
++                repeat_active = true;
++                repeat_next_ms = monotime() + 450;
++            }
+         } else if (keyboard.compose) {
+             keyboard.compose = 0;
+             kbd_switch_layout(&keyboard, keyboard.prevlayout,
+@@ -769,6 +870,7 @@ hide()
+     // Ensure active keys are released, so they're not repeated infinitely.
+     uint32_t time = (uint32_t) (monotime() + keyboard.last_press_offset);
+     kbd_unpress_key(&keyboard, time);
++    repeat_active = false;
+ 
+     if (wfs_draw_surf) {
+         wp_fractional_scale_v1_destroy(wfs_draw_surf);
+@@ -809,6 +911,7 @@ hide()
+     draw_surf.attached = false;
+ 
+     hidden = true;
++    osk_state_write(false);
+ }
+ 
+ void
+@@ -861,6 +964,7 @@ show()
+     zwlr_layer_surface_v1_add_listener(layer_surface, &layer_surface_listener,
+                                        NULL);
+     wl_surface_commit(draw_surf.surf);
++    osk_state_write(true);
+ }
+ 
+ void
+@@ -1327,11 +1431,17 @@ main(int argc, char **argv)
+     }
+ 
+     while (run_display) {
++        int timeout = -1;
++        if (repeat_active) {
++            int64_t d = repeat_next_ms - monotime();
++            timeout = d <= 0 ? 0 : (int)d;
++        }
+         wl_display_flush(display);
+-        poll(fds, 2, -1);
++        poll(fds, 2, timeout);
+ 
+         if (fds[WAYLAND_FD].revents & POLLIN)
+             wl_display_dispatch(display);
++        key_repeat_tick();
+         if (fds[WAYLAND_FD].revents & POLLERR) {
+             die("Exceptional condition on wayland socket.\n");
+         }

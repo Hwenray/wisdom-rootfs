@@ -22,6 +22,15 @@
 set -u
 BIN=/usr/local/bin/wvkbd-mobintl
 MARGIN=48
+# Android-style 4-row layout: taller keys in portrait (400 px = 4 x 100 px),
+# a bit shorter in landscape (320 px = 4 x 80 px on a 1200 px tall screen).
+PORTRAIT_H=400
+LANDSCAPE_H=320
+# While wvkbd is visible it writes "portrait landscape margin" here; patched
+# fcitx5-gtk (0002) reads it to put the candidate strip on top of the
+# keyboard. Must be the same path for wvkbd and the GTK apps, so it comes
+# from /etc/environment when set.
+STATE="${WISDOM_OSK_STATE:-${XDG_RUNTIME_DIR:-/tmp}/wisdom-osk.state}"
 case "${1:-toggle}" in
 	--autostart) exit 0 ;;
 	--show) mode=show ;;
@@ -38,11 +47,23 @@ pids=$(pgrep -x wvkbd-mobintl 2>/dev/null || true)
 if [ -n "$pids" ]; then
 	case "$mode" in
 		show) kill -USR2 $pids ;;
-		hide|toggle) kill -TERM $pids ;;
+		hide|toggle)
+			kill -TERM $pids
+			n=0
+			while [ $n -lt 20 ] && pgrep -x wvkbd-mobintl >/dev/null 2>&1; do
+				sleep 0.05; n=$((n + 1))
+			done
+			rm -f "$STATE"
+			;;
 	esac
 	exit 0
 fi
 
-[ "$mode" = hide ] && exit 0
-"$BIN" --no-popup --wayland-layer overlay --non-exclusive \
-	-L 300 -H 340 --margin-bottom "$MARGIN" >/dev/null 2>&1 &
+if [ "$mode" = hide ]; then
+	rm -f "$STATE"
+	exit 0
+fi
+rm -f "$STATE"
+WISDOM_OSK_STATE="$STATE" "$BIN" --no-popup --wayland-layer overlay \
+	--non-exclusive -H "$PORTRAIT_H" -L "$LANDSCAPE_H" \
+	--margin-bottom "$MARGIN" >/dev/null 2>&1 &

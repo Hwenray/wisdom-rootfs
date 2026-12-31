@@ -41,6 +41,14 @@ if ! grep -q margin_bottom "$src/main.c"; then
 	patch -d "$src" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/wvkbd/0001-wvkbd-margin-bottom-and-hide-key.patch"
 fi
+# 0002: Android-style IME layout (4 rows: qwerty + ?123/symbols/中-英/Hide/
+# Enter, big keys), Shift single-tap = one-shot / double-tap = Caps Lock,
+# hold Backspace to repeat delete, and the WISDOM_OSK_STATE file that tells
+# fcitx5-gtk the keyboard is visible so its candidate strip sits on top of it.
+if ! grep -q key_is_backspace "$src/main.c"; then
+	patch -d "$src" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/wvkbd/0002-wvkbd-android-ime-layout.patch"
+fi
 cd "$src"
 # scdoc is only needed for the man page; the binary is linked before it.
 make -j"${JOBS:-3}" wvkbd-mobintl 2>&1 | tail -5 || {

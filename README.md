@@ -24,8 +24,9 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   playback with the Firefox login cookies for 1080p, `wisdom-zram-up` for the
   zstandard zram swap, `wisdom-osk` to toggle the wvkbd on-screen keyboard,
   `wisdom-osk-daemon` to show/hide it when fcitx input contexts focus),
-  the fcitx5 pinyin profile (`etc/fcitx5/profile`, installed into alarm's
-  home), the IM environment variables (`etc/environment`), the fcitx5/wvkbd
+  the fcitx5 pinyin profile and classicui config (`etc/fcitx5/profile`,
+  `etc/fcitx5/classicui.conf`, installed into alarm's home), the IM
+  environment variables (`etc/environment`), the fcitx5/wvkbd
   autostart overrides, the memory sysctl and the masked GNOME background
   services.
 - `docs/DAILY-USE.md` — optimisation plan for the notes/drawing + browser +
@@ -52,12 +53,16 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   window as a layer-shell overlay (the layer-shell app-grid search entry
   cannot host a GTK xdg_popup; without it the entry lost IM focus half a
   second after the first pinyin key).
-- `patches/wvkbd/` — wvkbd: `--margin-bottom` and wlr-layer-shell v4 so the
-  keyboard can run on the overlay layer with the bottom home-bar strip free,
-  plus a Hide key (replaces Compose in the Full/FullWide/Landscape layouts)
-  that dismisses and exits the keyboard.
-- `patches/fcitx5-gtk/` — fcitx5-gtk 5.1.8: optional layer-shell candidate
-  window enabled by `FCITX_GTK_LAYER_POPUP`.
+- `patches/wvkbd/` — wvkbd: 0001 `--margin-bottom` and wlr-layer-shell v4 so
+  the keyboard can run on the overlay layer with the bottom home-bar strip
+  free, plus a Hide key; 0002 the Android-style IME layout (4 big rows:
+  qwerty, `?123`/`#+=` symbol pages, `中/英` Ctrl+Space toggle, one-shot
+  Shift with double-tap Caps Lock, hold-backspace repeat, `Hide`/`⏎`), and
+  the `WISDOM_OSK_STATE` file that tells fcitx5-gtk the keyboard is visible.
+- `patches/fcitx5-gtk/` — fcitx5-gtk 5.1.8: 0001 optional layer-shell
+  candidate window enabled by `FCITX_GTK_LAYER_POPUP`; 0002 Android-style
+  full-width candidate strip attached to the top of the on-screen keyboard
+  while the wvkbd state file exists (cursor-following otherwise).
 - `scripts/build-phoc.sh`, `scripts/build-phosh.sh` — build the patched
   compositor/shell and install them to `/usr/lib/wisdom/phoc` and
   `/usr/lib/phosh/phosh`.

@@ -14,3 +14,5 @@ QT_IM_MODULES=fcitx;wayland;ibus
 XMODIFIERS=@im=fcitx
 SDL_IM_MODULE=fcitx
 GLFW_IM_MODULE=ibus
+# Candidate window as a layer-shell overlay/strip (see scripts/build-fcitx5-gtk.sh).
+FCITX_GTK_LAYER_POPUP=1

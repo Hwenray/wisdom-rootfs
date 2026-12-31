@@ -10,9 +10,11 @@
 # focus ~0.5s after the first pinyin pre-edit key (Phoc logs "Timeout
 # (3000ms) expired with configures pending", Phosh logs "Couldn't map as
 # window ... as popup because it doesn't have a parent"). With
-# FCITX_GTK_LAYER_POPUP set (Phosh 0004) the module creates a layer-shell
-# overlay window instead: anchored top left, keyboard mode none, placed
-# below the cursor rect. Other apps keep the stock xdg_popup path.
+# FCITX_GTK_LAYER_POPUP set the module creates a layer-shell overlay window
+# instead of the xdg_popup: when the on-screen keyboard is visible (patched
+# wvkbd's state file) it is an Android-style candidate strip across the top
+# of the keyboard; otherwise it is anchored top left, keyboard mode none,
+# placed below the cursor rect. The env var is set for the whole session.
 #
 # Needs (Arch): cmake, extra-cmake-modules, pkgconf, gtk3, gtk-layer-shell,
 #   libxkbcommon, glib2, x11 headers. Only the build host needs these.
@@ -50,6 +52,15 @@ done
 if ! grep -q FCITX_GTK_LAYER_POPUP "$src/gtk3/gtk3inputwindow.cpp"; then
 	patch -d "$src" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/fcitx5-gtk/0001-fcitx5-gtk-layer-shell-candidate.patch"
+fi
+# 0002: with FCITX_GTK_LAYER_POPUP=1 now set for the whole session (see
+# /etc/environment) and the wvkbd state file present, the candidate window
+# becomes an Android-style full-width strip attached to the top edge of the
+# on-screen keyboard (bottom anchored, keyboard height + margin from the
+# bottom); without the file it still follows the cursor as in 0001.
+if ! grep -q readOskState "$src/gtk3/gtk3inputwindow.cpp"; then
+	patch -d "$src" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/fcitx5-gtk/0002-fcitx5-gtk-candidate-strip-above-osk.patch"
 fi
 cmake -S "$src" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_INSTALL_PREFIX=/usr \

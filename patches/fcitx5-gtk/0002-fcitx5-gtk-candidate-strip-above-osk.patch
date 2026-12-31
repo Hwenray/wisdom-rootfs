@@ -1,0 +1,104 @@
+diff --git a/gtk3/gtk3inputwindow.cpp b/gtk3/gtk3inputwindow.cpp
+index 47b60f7..ade78c4 100644
+--- a/gtk3/gtk3inputwindow.cpp
++++ b/gtk3/gtk3inputwindow.cpp
+@@ -8,9 +8,45 @@
+ #include "fcitxtheme.h"
+ #include <gtk/gtk.h>
+ #include <gtk-layer-shell.h>
++#include <cstdio>
+ 
+ namespace fcitx::gtk {
+ 
++// wvkbd (patched, see patches/wvkbd/0002) writes "portrait_height
++// landscape_height margin_bottom" to $WISDOM_OSK_STATE while the on-screen
++// keyboard is visible and unlinks the file when it hides. With that file the
++// candidate window becomes an Android-style strip attached to the top of the
++// keyboard instead of following the text cursor.
++static bool readOskState(int *portraitH, int *landscapeH, int *margin) {
++    gchar *built = nullptr;
++    const char *path = g_getenv("WISDOM_OSK_STATE");
++    if (!path || !*path) {
++        const char *runtimeDir = g_getenv("XDG_RUNTIME_DIR");
++        if (!runtimeDir || !*runtimeDir) {
++            return false;
++        }
++        built = g_build_filename(runtimeDir, "wisdom-osk.state", nullptr);
++        path = built;
++    }
++    gchar *contents = nullptr;
++    bool ok = g_file_get_contents(path, &contents, nullptr, nullptr);
++    g_free(built);
++    if (!ok) {
++        return false;
++    }
++    unsigned int h = 0, l = 0;
++    int m = 0;
++    int n = sscanf(contents, "%u %u %d", &h, &l, &m);
++    g_free(contents);
++    if (n < 3 || h == 0 || l == 0) {
++        return false;
++    }
++    *portraitH = static_cast<int>(h);
++    *landscapeH = static_cast<int>(l);
++    *margin = m;
++    return true;
++}
++
+ Gtk3InputWindow::Gtk3InputWindow(ClassicUIConfig *config, FcitxGClient *client,
+                                  bool isWayland)
+     : InputWindow(config, client), isWayland_(isWayland) {
+@@ -26,7 +62,22 @@ Gtk3InputWindow::~Gtk3InputWindow() {
+     setParent(nullptr);
+ }
+ 
+-void Gtk3InputWindow::draw(cairo_t *cr) { paint(cr, width_, height_); }
++void Gtk3InputWindow::draw(cairo_t *cr) {
++    int w = width_, h = height_;
++    if (layerShell_ && window_) {
++        // In bar mode the compositor stretches the layer surface to the
++        // full output width; paint the whole allocated area.
++        int aw = gtk_widget_get_allocated_width(window_.get());
++        int ah = gtk_widget_get_allocated_height(window_.get());
++        if (aw > 1) {
++            w = aw;
++        }
++        if (ah > 1) {
++            h = ah;
++        }
++    }
++    paint(cr, w, h);
++}
+ 
+ void Gtk3InputWindow::screenChanged() {
+     GdkScreen *screen = gtk_widget_get_screen(window_.get());
+@@ -226,6 +277,29 @@ void Gtk3InputWindow::reposition() {
+         if (monitor) {
+             gdk_monitor_get_geometry(monitor, &mon);
+         }
++        auto win = GTK_WINDOW(window_.get());
++        int oskH = 0, oskLH = 0, oskMargin = 0;
++        if (readOskState(&oskH, &oskLH, &oskMargin)) {
++            // Android-style candidate strip sitting on top of the on-screen
++            // keyboard: bottom-anchored, full width, keyboard height + the
++            // keyboard's own bottom margin away from the bottom edge.
++            int kbdH = (mon.width > mon.height) ? oskLH : oskH;
++            gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_TOP, FALSE);
++            gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_BOTTOM, TRUE);
++            gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++            gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
++            gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_BOTTOM,
++                                 kbdH + oskMargin);
++            gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_TOP, 0);
++            gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_LEFT, 0);
++            gtk_layer_set_margin(win, GTK_LAYER_SHELL_EDGE_RIGHT, 0);
++            return;
++        }
++        // Keyboard hidden: follow the cursor rectangle as before.
++        gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_BOTTOM, FALSE);
++        gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_RIGHT, FALSE);
++        gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_anchor(win, GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
+         int mx = posX;
+         int my = posY + rect_.height + 4;
+         if (mx + width_ > mon.x + mon.width - 8) {

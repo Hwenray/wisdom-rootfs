@@ -807,3 +807,109 @@ about:support 原始数据，测试用 profile 与日志已清理。
   表现为“掌托抑制没生效”。真实 Wacom 笔不受影响。
   - 另：libinput 会忽略缺 `resolution` 的平板设备（`missing tablet capabilities: resolution`），
     uinput 设备要用 `UI_ABS_SETUP` 给 ABS_X/ABS_Y 设非 0 resolution（`xhover.c` 设 100）。
+
+## 18. Android 风格屏幕键盘：布局 + 候选条贴在键盘上方（2027-01-01）
+
+反馈“仿照 Android 的输入法”后重做了 wvkbd 布局和 fcitx5-gtk 候选窗。
+
+### 18.1 wvkbd：`patches/wvkbd/0002-wvkbd-android-ime-layout.patch`
+
+- **布局**（`layout.mobintl.h`，`keys_full` 与 `keys_landscape` 共用；平板的
+  `[Landscape]` 改为指向 `keys_full`）：4 行大键，去掉 Esc/Ctrl/方向键行和
+  数字行：
+  - 行 1 `q w e r t y u i o p`；行 2 两侧半格留白 + `a s d f g h j k l`；
+  - 行 3 `⇧ z x c v b n m ⌫`；
+  - 行 4 `?123`、`中/英`、`,`、空格（宽 3.2）、`.`、`Hide`、`⏎`。
+  - 键间隙 `KBD_KEY_BORDER` 2→3，圆角 `DEFAULT_ROUNDING` 5→9，字号
+    `DEFAULT_FONT` `Sans 14`→`Sans 18`（暗色主题沿用原配色：字符键亮灰、
+    功能键深灰）。
+  - 高度由 `wisdom-osk` 传：竖屏 `-H 400`（4×100 px）、横屏 `-L 320`
+    （4×80 px），仍 `--margin-bottom 48` 给 Phosh home bar 留位；按 1.5x
+    输出缩放实际占竖屏底部 600 px（1200×1920 的 y≈1200–1800）。
+- **`?123` 页**（`keys_special`）：行 1 数字 `1`–`0`；行 2
+  `- / : ; ( ) ¥ & @ "`；行 3 `#+= * ' ! ? ， 。 ⌫`；行 4 `ABC`、`中/英`、
+  `,`、空格、`.`、`Hide`、`⏎`。
+- **`#+=` 页**（`keys_specialpad`，复用原 SpecialPad 槽位）：行 1
+  `~ \ | < > [ ] { } =`；行 2 `+ - _ * / % ^ $ # €`；行 3
+  `?123 ° 《 》 “ ” ‘ ’ ⌫`；行 4 同 `?123` 页。
+- 符号键用 wvkbd 的 `Copy` 键类型（临时 keymap 把 COMP 键映射成该 unicode
+  keysym），标签与实际输出完全一致；`?123`/`#+=`/`ABC` 用 `Layout`/
+  `BackLayer` 直接切页，不依赖层循环。
+- **`中/英`** 键：`Code KEY_SPACE` + `.code_mod = Ctrl`，即发 Ctrl+Space 触发
+  fcitx5 的 `TriggerInputMethod`（在拼音与 keyboard-us 间切换）。
+  顺手修了 `keyboard.c` `kbd_unpress_key` 的旧 bug：带 `.code_mod` 的键
+  按下时用 `key_mods` 按住了修饰键，松开时只在 `kb->mods` 里找、从不释放
+  （`<`/`>` 的 AltGr 键也受此影响），现在按完会释放修饰键并重发 modifiers。
+- **Shift**（`main.c` `handle_shift_press`）：单击=一次性 Shift（下一键后
+  自动抬起，原有行为）；400 ms 内双击=Caps Lock（字母键与符号页标签保持大写，
+  Shift 键不高亮）；Caps Lock 开着时再按 Shift=关闭 Caps 并重新挂起一次性
+  Shift。
+- **长按退格连删**（`main.c`）：按住 `⌫` 450 ms 后每 55 ms 发一次
+  release+press 的 KEY_BACKSPACE，松开/滑出该键/取消触摸即停；主循环
+  `poll` 按重复定时器设超时。
+- **切换离开字母页清 Shift**（`keyboard.c` `kbd_clear_shift_latch`）：
+  `?123`/`ABC` 等 Layout/BackLayer 键会丢掉已锁存的 Shift，避免符号页的
+  Copy 键在 Shift 下走到未设置的 shift_code。
+- 编译：`scripts/build-wvkbd.sh` 在 0001 之后套用 0002（以 `key_is_backspace`
+  判重）。平板二进制 `/usr/local/bin/wvkbd-mobintl` md5
+  `d5a4c887086e4664bddd3ec057549066`。
+
+### 18.2 候选条贴在键盘上方（fcitx5-gtk 0002 + 状态文件）
+
+- `patches/fcitx5-gtk/0002-fcitx5-gtk-candidate-strip-above-osk.patch`：
+  仍只在 `FCITX_GTK_LAYER_POPUP` 存在时启用 layer-shell 候选窗；若
+  `$WISDOM_OSK_STATE`（默认 `$XDG_RUNTIME_DIR/wisdom-osk.state`）存在，则
+  候选窗改为**底部锚定、左右锚定铺满整宽**，`margin-bottom = 键盘高度 +
+  keyboard margin`（按屏幕宽高比选竖屏/横屏高度），`draw()` 用实际分配宽度
+  绘制整条背景并让候选从左侧排起、翻页箭头贴右端（Android 候选栏样式）；
+  状态文件不存在（键盘收起）时退回 0001 的光标跟随定位。窗口仍为 overlay 层
+  全宽条，完整盖住键盘上沿，触摸命中区域由 paint 计算的候选矩形决定。
+- 状态文件由 wvkbd 0002 写：`show()` 写 `"%u %u %d"`（竖屏高、横屏高、
+  margin），`hide()` 删除；`wisdom-osk --hide` 杀掉进程后也会删除（Hide 键
+  路径在 wvkbd 内走 `hide()` 删除）。`wisdom-osk` 启动 wvkbd 时传
+  `WISDOM_OSK_STATE` 环境变量（同一路径，GTK 应用默认用 XDG_RUNTIME_DIR）。
+- `FCITX_GTK_LAYER_POPUP=1` 从只对 phosh 进程（phosh 0004）改为写入
+  `/etc/environment`（`apply.sh` 与 `files/etc/environment`），所有 GTK 应用
+  的候选窗统一走 layer-shell（Qt 应用仍走 fcitx5-qt 自己的候选窗）。
+- 候选窗外观：新增 `files/etc/fcitx5/classicui.conf`（安装到
+  `~/.config/fcitx5/conf/classicui.conf`）：`Font=Sans 16`（原默认 Sans 10
+  太小）、`Theme=default-dark`（原默认白底，和深色键盘不搭）、
+  `Vertical Candidate List=False`。
+- 编译：`scripts/build-fcitx5-gtk.sh` 在 0001 后套用 0002（以 `readOskState`
+  判重），需要 5.1.8 原始 tarball（`fcitx5-gtk.tar.gz`）。平板
+  `/usr/lib/gtk-3.0/3.0.0/immodules/im-fcitx5.so` md5
+  `4a39e61c19b2d9d55293784381e4cb19`。
+
+### 18.3 上机实测（2027-01-01 02:03–02:11，竖屏 Phosh 搜索框与 mousepad）
+
+- 新装并重启 LightDM 后点 Phosh 搜索框：自动弹出 4 行 Android 布局；键位
+  像素测量：四行 y 带 1207–1348 / 1357–1498 / 1507–1648 / 1657–1798
+  （物理 1200×1920，行距 150 px=100 逻辑 px×1.5），行 1 十个字母键等宽
+  （中心 59,179,…,1139），行 4 `?123`(88) `中/英`(240) `,`(360) 空格(619)
+  `.`(878) `Hide`(992) `⏎`(1123)。（注意：`xtouch` 传 `1920-Y X` 即等于
+  物理截图的 `(X,Y)`；`xdtap` 同参数，`xtouch` 单次含 300ms 设备创建延迟，
+  测双击要用 `xdtap`。）
+- 点 `n i h a o`：搜索框内联预编辑 `ni hao`，键盘正上方出现整宽深色候选
+  条 `1. 你好 2. 👋 3. 你毫 4. 你号 5. 你 6. 你耗 7. 拟好` + 右侧翻页箭头；
+  点第 1 候选上屏“你好”，候选条消失、键盘保留（下层应用内显示原光标位置
+  不变）。
+- `?123` 页 / `#+=` 页切换与截图正常；按 `¥`、`(`、`1` 分别正确输出（中文
+  模式下 fcitx5 对部分 ASCII 标点做全角转换）；`ABC` 返回字母页。
+- `中/英` 切换：点一次后键入 `a b c` 直接上屏 `abc`（无候选）；再点一次回到
+  拼音，`Z` 候选条显示 `1. Z`、`W` 显示 `1. W`（大写字母仍走 fcitx 预编辑）。
+- Shift 单击：字母与 `,`/`.` 标签变大写/`'`/`?`、Shift 高亮，按 `z` 后
+  自动回落小写；双击（`xdtap 343 89 120 40`）：全部字母大写且 Shift 不高亮
+  （Caps Lock），再点一次 Shift 退出 Caps 并挂起一次性 Shift、输入一个字母后
+  回落。
+- 长按 `⌫`（`xtouch 343 1111 800`）：`abcZxWE`（连同符号约 10 字符）在
+  800 ms 内被连续删到只剩 `你好`，说明 450 ms 后 55 ms 间隔的重复生效。
+- `Hide` 键：点击后 wvkbd 退出、状态文件被删；再点 mousepad 文档区 →
+  fcitx Reset 触发键盘重新弹出、状态文件写回 `400 320 48`。
+- mousepad（普通 GTK 应用）：点文档获得焦点自动弹键盘；打 `nihao` 时页面
+  顶部内联 `ni hao` 预编辑，同时键盘上方整宽候选条与 Phosh 搜索框完全一致；
+  点 `?123` 前先锁存 Shift 再切页，符号页未受 Shift 影响（修复生效）。
+- 未做物理横屏实测（平板竖放）：横屏沿用同一套 `keys_full` 布局与 `-L 320`，
+  候选条按 `mon.width > mon.height` 取 320，代码路径与竖屏一致。
+- 安装产物：`/usr/local/bin/wvkbd-mobintl`、`/usr/local/bin/wisdom-osk`、
+  `~/.config/fcitx5/conf/classicui.conf`、`/etc/environment` 追加
+  `FCITX_GTK_LAYER_POPUP=1`、`im-fcitx5.so`。
