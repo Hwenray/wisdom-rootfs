@@ -18,10 +18,14 @@
 #   BILI_MAX_HEIGHT   highest resolution to request (default 1080)
 #   BILI_QUALITY      preferred vcodec prefix (default avc1; hev1 is 8-bit HEVC)
 #   BILI_COOKIES      Netscape cookies.txt (default ~/.config/bili/cookies.txt)
-#   BILI_BROWSER      read cookies from this browser instead (e.g. firefox)
+#   BILI_BROWSER      read cookies from this browser instead of Firefox
+#                     (default: Firefox when ~/.mozilla/firefox exists; "none"
+#                     disables browser cookies)
 #
-# 1080p on Bilibili needs a logged-in account: either pass BILI_BROWSER or
-# export cookies.txt with a browser extension to BILI_COOKIES.
+# 1080p on Bilibili needs a logged-in account. With the default settings the
+# wrapper reuses the tablet's Firefox session (yt-dlp --cookies-from-browser
+# firefox), so logging in once in Firefox is enough; a cookies.txt or
+# BILI_BROWSER can still override that.
 
 set -eu
 
@@ -102,7 +106,14 @@ ytdlp() {
 	if [ -s "$COOKIES" ]; then
 		yt-dlp "$@" --cookies "$COOKIES"
 	elif [ -n "${BILI_BROWSER:-}" ]; then
-		yt-dlp "$@" --cookies-from-browser "$BILI_BROWSER"
+		if [ "$BILI_BROWSER" = none ]; then
+			yt-dlp "$@"
+		else
+			yt-dlp "$@" --cookies-from-browser "$BILI_BROWSER"
+		fi
+	elif [ -d "${HOME}/.mozilla/firefox" ] || [ -d "${HOME}/.config/mozilla/firefox" ]; then
+		# Reuse the Firefox login (1080p needs an account).
+		yt-dlp "$@" --cookies-from-browser firefox
 	else
 		yt-dlp "$@"
 	fi
