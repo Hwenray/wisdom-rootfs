@@ -521,3 +521,45 @@
   （原件备份在 `/root/im-fcitx5.so.bak-20261231`）。
 - 进入「显示全部应用」后验证：触摸滑动、笔滑动翻页正常；底部留白 48 px 时
   mousepad 键盘上滑进入概览正常；Phosh 搜索拼音+候选+提交正常。
+
+## 11. Firefox 能否用 MFC：按 DeepSeek 链接的诊断步骤复核（2026-12-31）
+
+分享线程的结论是「ffvpx 优先 / h264_v4l2m2m 名字硬编码」；按其给出的
+诊断（`MOZ_LOG=PlatformDecoderModule:5,FFmpegVideo:5`、about:support 原始
+数据、`gfxtest v4l2` 探针）在平板上实测，真正原因不是这两条：
+
+1. **H.264 本来就走系统 FFmpeg，不是 ffvpx**。`media.prefer-non-ffvpx=true`
+   时 RDD 进程加载 `/usr/lib/libavcodec.so.63`，日志为
+   `Using preferred software codec h264`（FFmpeg OS library；本版 Firefox 的
+   ffvpx 自身也不含 H.264 解码器）。
+2. **真正的卡点是 gfxInfo 的 V4L2 探针**。`/usr/lib/firefox/gfxtest v4l2 -d
+   /dev/video0` 输出 `V4L2_MPLANE TRUE`、`V4L2_CAPTURE_FMTS NM12 NM21`、
+   `V4L2_OUTPUT_FMTS H264 HEVC`、`V4L2_SUPPORTED TRUE`——MFC 驱动是
+   multiplanar，上报 NV12M/NV21M 的 fourcc（NM12/NM21），而 Firefox
+   `GfxInfo::V4L2ProbeDevice()` 只认 `YV12`/`NV12`。于是 about:support 显示
+   `HARDWARE_VIDEO_DECODING: unavailable / FEATURE_FAILURE_VIDEO_DECODING_TEST_FAILED
+   / Force disabled by gfxInfo`，解码日志打印
+   `Hw codec disabled by gfxVars for AV_CODEC_ID_H264`；
+   `media.hardware-video-decoding.force-enabled=true` 被
+   `FEATURE_BLOCKED_PLATFORM_TEST` 分支的 ForceDisable 覆盖，无效
+   （与 Arch Wiki 说的可覆盖情形不同）。
+3. **即使绕过探针，Firefox 的 V4L2 路径在标准 FFmpeg 上也无法初始化**。
+   `FFmpegVideoDecoder::InitV4L2Decoder()` 通过
+   `ChooseV4L2PixelFormat()` 只接受 `AV_PIX_FMT_DRM_PRIME`；系统 ffmpeg 的
+   `v4l2_m2m` 解码器只用 MMAP 缓冲、从 capture 格式设置软件 `pix_fmt`
+   （NV12/NV21，`libavcodec/v4l2_m2m_dec.c`），从不输出 DRM_PRIME
+   （mpv 也只有 `v4l2m2m-copy`，没有直接 v4l2m2m 硬解输出）。
+4. **硬解还依赖硬件 WebRender**。`gfx.webrender.software=true`（当前防
+   四角花屏的策略）会让 Firefox 关掉 DMABUF，进而
+   `CheckDmabuf(HARDWARE_VIDEO_DECODING)` 直接 ForceDisable 且不做探针。
+   临时设 `gfx.webrender.all=true, gfx.webrender.software=false` 后
+   about:support 显示 `windowLayerManagerType: WebRender`、`DMABUF available`，
+   但第 2 条仍挡住；且该配置下 kiosk 播放测试视频停在 `t=0`（黑屏），
+   不采用硬件 WebRender。
+
+**结论**：Firefox 162 + 发行版 FFmpeg 无法走 MFC；网页视频保持软解，
+1080P 继续用 `bili`（mpv `v4l2m2m-copy`）或
+`ffmpeg -c:v h264_v4l2m2m`。要让 Firefox 硬解需要重编 Firefox/FFmpeg
+（探针接受 NM12/NM21，且 V4L2 路径接受软件拷贝帧或 FFmpeg 增加 DRM_PRIME
+输出），收益不抵成本。平板侧仅多装了一个 `wl-clipboard` 用于读取
+about:support 原始数据，测试用 profile 与日志已清理。
