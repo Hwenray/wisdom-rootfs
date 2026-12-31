@@ -1,0 +1,161 @@
+From: Hwenray <hwenray@outlook.com>
+Date: Thu, 31 Dec 2026 17:00:00 +0800
+Subject: [PATCH] gtk3: optional layer-shell overlay candidate window
+
+Phosh's home screen / app grid search entry lives on a layer-shell
+surface.  The GTK3 IM module renders its candidate window as a
+GTK_WINDOW_POPUP; GTK3 Wayland requires an xdg-toplevel parent for an
+xdg_popup, which a layer-shell surface cannot provide, so the popup never
+maps and the search entry loses IM focus ~0.5s after the first pre-edit
+key (fcitx5 gets FocusOut and pinyin composition is aborted).
+
+When FCITX_GTK_LAYER_POPUP is set (Phosh sets it before gtk_init), create
+the candidate window as a layer-shell overlay window instead: anchor top
+left, keyboard mode none, positioned below the cursor rectangle.  Other
+clients keep the xdg_popup path.
+
+diff --git a/gtk3/CMakeLists.txt b/gtk3/CMakeLists.txt
+--- a/gtk3/CMakeLists.txt
++++ b/gtk3/CMakeLists.txt
+@@ -16,6 +16,8 @@
+   COMPILE_FLAGS "-fno-exceptions")
+ 
+ target_link_libraries(im-fcitx5-gtk3 Fcitx5::GClient XKBCommon::XKBCommon PkgConfig::Gtk3 PkgConfig::GioUnix2)
++pkg_check_modules(GtkLayerShell REQUIRED IMPORTED_TARGET gtk-layer-shell-0)
++target_link_libraries(im-fcitx5-gtk3 PkgConfig::GtkLayerShell)
+ if (TARGET PkgConfig::Gdk3X11)
+ target_link_libraries(im-fcitx5-gtk3 PkgConfig::Gdk3X11 X11Import)
+ endif()
+diff --git a/gtk3/gtk3inputwindow.cpp b/gtk3/gtk3inputwindow.cpp
+--- a/gtk3/gtk3inputwindow.cpp
++++ b/gtk3/gtk3inputwindow.cpp
+@@ -7,6 +7,7 @@
+ #include "gtk3inputwindow.h"
+ #include "fcitxtheme.h"
+ #include <gtk/gtk.h>
++#include <gtk-layer-shell.h>
+ 
+ namespace fcitx::gtk {
+ 
+@@ -57,7 +58,7 @@
+                                   gdk_window_get_screen(parent));
+             gtk_widget_realize(window_.get());
+             auto window = gtk_widget_get_window(window_.get());
+-            if (window) {
++            if (window && !layerShell_) {
+                 gdk_window_set_transient_for(window, parent);
+             }
+         }
+@@ -106,6 +107,8 @@
+         }
+ 
+         gtk_widget_realize(window_.get());
++        if (layerShell_)
++            gtk_widget_set_size_request(window_.get(), width_, height_);
+         gtk_window_resize(GTK_WINDOW(window_.get()), width_, height_);
+         gtk_widget_queue_draw(window_.get());
+         reposition();
+@@ -122,14 +125,27 @@
+     if (!parent_) {
+         return;
+     }
+-    window_.reset(gtk_window_new(GTK_WINDOW_POPUP));
++    layerShell_ = isWayland_ && g_getenv("FCITX_GTK_LAYER_POPUP") != nullptr;
++    if (layerShell_)
++        window_.reset(gtk_window_new(GTK_WINDOW_TOPLEVEL));
++    else
++        window_.reset(gtk_window_new(GTK_WINDOW_POPUP));
+     auto window = window_.get();
+     gtk_window_set_screen(GTK_WINDOW(window), gdk_window_get_screen(parent_));
+     gtk_container_set_border_width(GTK_CONTAINER(window), 0);
+     gtk_window_set_decorated(GTK_WINDOW(window), false);
+-
+-    gtk_window_set_type_hint(GTK_WINDOW(window),
+-                             GDK_WINDOW_TYPE_HINT_POPUP_MENU);
++    if (layerShell_) {
++        gtk_layer_init_for_window(GTK_WINDOW(window));
++        gtk_layer_set_namespace(GTK_WINDOW(window), "fcitx-candidate");
++        gtk_layer_set_layer(GTK_WINDOW(window), GTK_LAYER_SHELL_LAYER_OVERLAY);
++        gtk_layer_set_keyboard_mode(GTK_WINDOW(window),
++                                    GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
++        gtk_layer_set_anchor(GTK_WINDOW(window), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(window), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++    } else {
++        gtk_window_set_type_hint(GTK_WINDOW(window),
++                                 GDK_WINDOW_TYPE_HINT_POPUP_MENU);
++    }
+     gtk_widget_set_app_paintable(window, TRUE);
+     gtk_widget_set_events(window, GDK_LEAVE_NOTIFY_MASK | GDK_SCROLL_MASK |
+                                       GDK_BUTTON_RELEASE_MASK |
+@@ -175,7 +191,8 @@
+                      G_CALLBACK(+release), this);
+     gtk_widget_realize(window_.get());
+     if (auto gdkWindow = gtk_widget_get_window(window_.get())) {
+-        gdk_window_set_transient_for(gdkWindow, parent_);
++        if (!layerShell_)
++            gdk_window_set_transient_for(gdkWindow, parent_);
+     }
+ 
+     screenChanged();
+@@ -183,6 +200,50 @@
+ 
+ void Gtk3InputWindow::reposition() {
+     if (!parent_ || !visible()) {
++        return;
++    }
++
++    if (layerShell_) {
++        int posX = rect_.x, posY = rect_.y;
++        GdkWindow *window = parent_;
++        GdkWindow *parent;
++        while ((parent = gdk_window_get_effective_parent(window)) != NULL) {
++            double dx, dy;
++            gdk_window_coords_to_parent(window, posX, posY, &dx, &dy);
++            posX = dx;
++            posY = dy;
++            if (gdk_window_get_window_type(parent) == GDK_WINDOW_ROOT) {
++                break;
++            }
++            window = parent;
++        }
++        GdkDisplay *display = gdk_window_get_display(parent_);
++        GdkMonitor *monitor = gdk_display_get_primary_monitor(display);
++        if (!monitor) {
++            monitor = gdk_display_get_monitor(display, 0);
++        }
++        GdkRectangle mon = {0, 0, 1920, 1200};
++        if (monitor) {
++            gdk_monitor_get_geometry(monitor, &mon);
++        }
++        int mx = posX;
++        int my = posY + rect_.height + 4;
++        if (mx + width_ > mon.x + mon.width - 8) {
++            mx = mon.x + mon.width - width_ - 8;
++        }
++        if (mx < mon.x + 8) {
++            mx = mon.x + 8;
++        }
++        if (my + height_ > mon.y + mon.height - 8) {
++            my = posY - height_ - 4;
++        }
++        if (my < mon.y + 8) {
++            my = mon.y + 8;
++        }
++        gtk_layer_set_margin(GTK_WINDOW(window_.get()),
++                             GTK_LAYER_SHELL_EDGE_TOP, my - mon.y);
++        gtk_layer_set_margin(GTK_WINDOW(window_.get()),
++                             GTK_LAYER_SHELL_EDGE_LEFT, mx - mon.x);
+         return;
+     }
+ 
+diff --git a/gtk3/gtk3inputwindow.h b/gtk3/gtk3inputwindow.h
+--- a/gtk3/gtk3inputwindow.h
++++ b/gtk3/gtk3inputwindow.h
+@@ -34,6 +34,7 @@
+     void leave();
+ 
+     bool supportAlpha = false;
++    bool layerShell_ = false;
+     UniqueCPtr<GtkWidget, gtk_widget_destroy> window_;
+     GdkWindow *parent_ = nullptr;
+     int width_ = 1;
