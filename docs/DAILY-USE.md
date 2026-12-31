@@ -706,8 +706,8 @@ about:support 原始数据，测试用 profile 与日志已清理。
   `gsettings set org.gnome.settings-daemon.plugins.power ambient-enabled false`。
 - 80 lux 桌面照度在重叠桶里：上电第一次 `on_ambient_claimed` 可能先读到缓存 0 落 10% 桶再升，
   或按初始 55% 桶直接 141；觉得偏亮/偏暗用 offset 调（`gsettings set mobi.phosh.shell.brightness auto-brightness-offset 0.05`）。
-- 想更稳可给 phosh 的 `ambient.c` 打补丁：claim 后读数长期为 0 或 claim 失败时重试；修
-  `on_ambient_claimed` 里可能先拿到缓存 0 的竞态。
+- 想更稳已给 phosh 的 `ambient.c` 打了 0005 补丁（claim 失败重试、读到 0 时等待并重新 claim），
+  详见 §16。
 - 同一个 `iio-sensor-proxy` 的加速度计（`lis2ds12`，`iio:device0`）也正常：`HasAccelerometer=true`、
   `AccelerometerOrientation` 随姿态更新，Phosh 自带自动旋转开关可用（无陀螺，仅四方向，切换有延迟）。
 
@@ -745,5 +745,31 @@ about:support 原始数据，测试用 profile 与日志已清理。
   /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive false` 可唤醒（xtouch 注入
   触摸不唤醒）。熄屏期间不旋转。
 - 局限：无陀螺，只有四方向；切换有约 0.5–1 s 延迟；平放时倾角 <35° 保持上一方向不转；平板斜靠在
-  支架上如果倾角超过阈值仍会按重力方向判定。`normal`（竖屏正向）本次没有在物理姿态上捕获到，
-  映射来自源码，其余三方向已实测。
+  支架上如果倾角超过阈值仍会按重力方向判定。
+- 四方向均已实测（23:57 重启会话后平板竖放：`normal` ↔ `Transform: normal`，模式 1200x1920 竖屏）。
+
+## 16. Phosh 自动亮度稳健性补丁 0005（2026-12-31 23:58）
+
+- 文件：`patches/phosh/0005-phosh-0.59.0-ambient-claim-robustness.patch`（改 `src/ambient.c`），
+  `scripts/build-phosh.sh` 增加 `.wisdom-patched-0005` 检测自动套用；平板已编译安装
+  （备份旧二进制 `/home/alarm/phosh-before-0005`；构建目录 `/home/alarm/phosh-build`）。
+- 解决两个问题：
+  1. `ClaimLight` 失败（polkit / 会话刚起 / 服务未就绪）之前只 warning 一次就永远不再试 →
+     改为 2 s 后重试、最多 5 次（仍要求 `ambient-enabled` 或自动高对比开启、传感器在、屏幕未熄）。
+     设置变化/传感器重新出现会重置重试计数；熄屏/销毁时取消定时器。
+  2. claim 成功但代理还没读数（`LightLevel` 缓存还是 0）或代理根本没开始轮询（18:02 那次会话遗留
+     的状态）→ 之前会把 0 lux 直接喂给分桶（误落到 10%）或永远卡 0。现在 claim 返回后若缓存
+     `light-level` 为 0 不立即应用，改为 2 s 后检查（`ambient_claim_verify`）：仍是 0 就
+     ReleaseLight 再 ClaimLight（最多 2 次，`reclaim_pending` 在 release 完成回调里重新 claim）；
+     真在暗室（读数确实 0）时 2 次重试后接受 0 lux 走 10% 桶。收到非 0 读数会清掉 verify 定时器。
+  3. `maybe_claim` 里“已 claim 时刷新”的分支也做同样的 >0 检查，避免喂 0。
+- 新增调试消息（`G_MESSAGES_DEBUG=phosh-ambient` 可见）：`Retrying ambient sensor claim`、
+  `Ambient sensor claimed but still no reading, re-claiming`、`Ambient sensor keeps reporting 0 lux`。
+- 上机验证（23:57–23:58）：
+  - 安装新 phosh（md5 `3791351416e3115b5e5bf4e3fd8260c4`）并 `systemctl restart lightdm`：
+    `lux=67–70`、`LightLevel=70`、背光 141（55% 桶），自动亮度随即生效，无 claim 失败告警；
+    同时捕获 `AccelerometerOrientation="normal"` ↔ `Transform: normal`（竖屏 1200x1920），四方向补齐。
+  - `systemctl stop iio-sensor-proxy; start`（服务消失 2 s 再回来）：phosh 日志有
+    `Failed to release accelerometer cleanly: ServiceUnknown`（旧有、无害），重启后自动重新 claim，
+    `lux=68 / LightLevel=68 / 背光 141` 恢复；加速计方向短暂 `undefined` 后恢复。
+  - 未强制构造“claim 一直失败”与“真暗室 0 lux claim”路径，逻辑经代码走查与编译验证。

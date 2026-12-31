@@ -1,0 +1,257 @@
+--- a/src/ambient.c
++++ b/src/ambient.c
+@@ -68,6 +68,12 @@
+   gboolean      blanked;
+   gboolean      has_sensor;
+ 
++  gboolean      reclaim_pending;
++  guint         claim_retries;
++  guint         verify_retries;
++  guint         claim_retry_id;
++  guint         claim_verify_id;
++
+   guint         sample_id;
+   GArray       *values;
+ 
+@@ -77,6 +83,20 @@
+ 
+ G_DEFINE_TYPE (PhoshAmbient, phosh_ambient, G_TYPE_OBJECT);
+ 
++/* The iio-sensor-proxy may not be ready (or already have the sensor)
++ * when the session starts, and a successful ClaimLight does not
++ * guarantee that it will actually start polling. Retry a failed claim
++ * and re-claim once if no reading arrives. */
++#define CLAIM_RETRY_DELAY_S        2
++#define CLAIM_MAX_RETRIES          5
++#define CLAIM_VERIFY_DELAY_S       2
++#define CLAIM_MAX_VERIFY_RETRIES   2
++
++static void phosh_ambient_claim_light (PhoshAmbient *self, gboolean claim);
++static void maybe_claim (PhoshAmbient *self);
++static void schedule_claim_retry (PhoshAmbient *self);
++static void schedule_claim_verify (PhoshAmbient *self);
++
+ 
+ static void
+ phosh_ambient_set_property (GObject      *object,
+@@ -258,6 +278,10 @@
+   }
+ 
+   g_debug ("Ambient light changed: %.2f %s", level, unit);
++  if (level > 0) {
++    self->verify_retries = 0;
++    g_clear_handle_id (&self->claim_verify_id, g_source_remove);
++  }
+   if (!G_APPROX_VALUE (self->light_level, level, DBL_EPSILON)) {
+     self->light_level = level;
+     g_object_notify_by_pspec (G_OBJECT (self), props[PROP_LIGHT_LEVEL]);
+@@ -299,14 +323,28 @@
+   success = phosh_dbus_sensor_proxy_call_claim_light_finish (proxy, res, &err);
+   if (!success) {
+     g_warning ("Failed to claim ambient sensor: %s", err->message);
++    if (!self->blanked)
++      schedule_claim_retry (self);
+     return;
+   }
+ 
+   g_debug ("Claimed ambient sensor");
+   self->claimed++;
++  self->claim_retries = 0;
++  g_clear_handle_id (&self->claim_retry_id, g_source_remove);
+ 
+   update_auto_brightness_enabled (self);
+-  on_ambient_light_level_changed (self, NULL, self->sensor_proxy_manager);
++  if (phosh_dbus_sensor_proxy_get_light_level (proxy) > 0) {
++    self->verify_retries = 0;
++    g_clear_handle_id (&self->claim_verify_id, g_source_remove);
++    on_ambient_light_level_changed (self, NULL, self->sensor_proxy_manager);
++  } else {
++    /* The proxy can return from ClaimLight before its cached light-level
++     * property is updated, or without ever starting to poll (seen after a
++     * session restart). Don't feed a bogus 0 lux into the brightness
++     * buckets; wait for a real reading and re-claim if none arrives. */
++    schedule_claim_verify (self);
++  }
+ }
+ 
+ 
+@@ -329,11 +367,18 @@
+     if (g_error_matches (err, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+       return;
+     g_warning ("Failed to release ambient sensor: %s", err->message);
++    self->reclaim_pending = FALSE;
+   }
+ 
+   self->claimed--;
+   update_auto_brightness_enabled (self);
+   stop_high_contrast_sampling (self);
++
++  if (self->reclaim_pending) {
++    self->reclaim_pending = FALSE;
++    if (!self->blanked)
++      maybe_claim (self);
++  }
+ }
+ 
+ 
+@@ -354,6 +399,92 @@
+ }
+ 
+ 
++static gboolean
++on_claim_retry_timeout (gpointer user_data)
++{
++  PhoshAmbient *self = PHOSH_AMBIENT (user_data);
++
++  self->claim_retry_id = 0;
++
++  if (self->claimed || self->blanked || !self->has_sensor)
++    return G_SOURCE_REMOVE;
++
++  g_debug ("Retrying ambient sensor claim (%u/%u)",
++           self->claim_retries, CLAIM_MAX_RETRIES);
++  maybe_claim (self);
++  return G_SOURCE_REMOVE;
++}
++
++
++static void
++schedule_claim_retry (PhoshAmbient *self)
++{
++  if (self->claim_retry_id)
++    return;
++
++  if (self->claim_retries >= CLAIM_MAX_RETRIES) {
++    g_warning ("Giving up on claiming the ambient light sensor after %u tries",
++               self->claim_retries);
++    return;
++  }
++
++  self->claim_retries++;
++  self->claim_retry_id = g_timeout_add_seconds (CLAIM_RETRY_DELAY_S,
++                                                on_claim_retry_timeout, self);
++  g_source_set_name_by_id (self->claim_retry_id, "[phosh] ambient_claim_retry");
++}
++
++
++static gboolean
++on_claim_verify_timeout (gpointer user_data)
++{
++  PhoshAmbient *self = PHOSH_AMBIENT (user_data);
++  PhoshDBusSensorProxy *proxy;
++  double level;
++
++  self->claim_verify_id = 0;
++
++  if (!self->claimed)
++    return G_SOURCE_REMOVE;
++
++  proxy = PHOSH_DBUS_SENSOR_PROXY (self->sensor_proxy_manager);
++  level = phosh_dbus_sensor_proxy_get_light_level (proxy);
++  if (level > 0) {
++    self->verify_retries = 0;
++    on_ambient_light_level_changed (self, NULL, self->sensor_proxy_manager);
++    return G_SOURCE_REMOVE;
++  }
++
++  if (self->verify_retries < CLAIM_MAX_VERIFY_RETRIES) {
++    self->verify_retries++;
++    g_debug ("Ambient sensor claimed but still no reading, re-claiming (%u/%u)",
++             self->verify_retries, CLAIM_MAX_VERIFY_RETRIES);
++    self->reclaim_pending = TRUE;
++    phosh_ambient_claim_light (self, FALSE);
++    return G_SOURCE_REMOVE;
++  }
++
++  /* Really dark room: accept the 0 lux reading so auto-brightness can
++   * pick the lowest bucket. */
++  g_debug ("Ambient sensor keeps reporting 0 lux, accepting reading");
++  self->verify_retries = 0;
++  on_ambient_light_level_changed (self, NULL, self->sensor_proxy_manager);
++  return G_SOURCE_REMOVE;
++}
++
++
++static void
++schedule_claim_verify (PhoshAmbient *self)
++{
++  if (self->claim_verify_id)
++    return;
++
++  self->claim_verify_id = g_timeout_add_seconds (CLAIM_VERIFY_DELAY_S,
++                                                 on_claim_verify_timeout, self);
++  g_source_set_name_by_id (self->claim_verify_id, "[phosh] ambient_claim_verify");
++}
++
++
+ static void
+ maybe_claim (PhoshAmbient *self)
+ {
+@@ -380,7 +511,11 @@
+   if (claim) {
+     if (self->claimed) {
+       g_debug ("Already claimed, triggering update");
+-      on_ambient_light_level_changed (self, NULL, self->sensor_proxy_manager);
++      if (phosh_dbus_sensor_proxy_get_light_level (
++            PHOSH_DBUS_SENSOR_PROXY (self->sensor_proxy_manager)) > 0)
++        on_ambient_light_level_changed (self, NULL, self->sensor_proxy_manager);
++      else
++        schedule_claim_verify (self);
+     } else {
+       phosh_ambient_claim_light (self, TRUE);
+     }
+@@ -396,6 +531,8 @@
+ static void
+ on_settings_changed (PhoshAmbient *self)
+ {
++  self->claim_retries = 0;
++  self->verify_retries = 0;
+   maybe_claim (self);
+ }
+ 
+@@ -419,6 +556,8 @@
+ 
+   if (has_sensor) {
+     g_debug ("Ambient sensor appeared");
++    self->claim_retries = 0;
++    self->verify_retries = 0;
+     maybe_claim (self);
+     return;
+   }
+@@ -427,6 +566,9 @@
+     return;
+ 
+   g_debug ("Ambient sensor disappeared, marking unclaimed");
++  g_clear_handle_id (&self->claim_retry_id, g_source_remove);
++  g_clear_handle_id (&self->claim_verify_id, g_source_remove);
++  self->reclaim_pending = FALSE;
+   self->claimed--;
+   update_auto_brightness_enabled (self);
+   stop_high_contrast_sampling (self);
+@@ -451,10 +593,15 @@
+ 
+   g_debug ("Shell blanked: %d", self->blanked);
+   /* Claim / unclaim the sensor on screen unblank / blank */
+-  if (blanked)
++  if (blanked) {
++    g_clear_handle_id (&self->claim_retry_id, g_source_remove);
++    g_clear_handle_id (&self->claim_verify_id, g_source_remove);
++    self->reclaim_pending = FALSE;
++    self->verify_retries = 0;
+     phosh_ambient_claim_light (self, FALSE);
+-  else
++  } else {
+     maybe_claim (self);
++  }
+ }
+ 
+ 
+@@ -506,6 +653,8 @@
+   g_cancellable_cancel (self->cancel);
+   g_clear_object (&self->cancel);
+ 
++  g_clear_handle_id (&self->claim_retry_id, g_source_remove);
++  g_clear_handle_id (&self->claim_verify_id, g_source_remove);
+   g_clear_handle_id (&self->sample_id, g_source_remove);
+   g_clear_pointer (&self->values, g_array_unref);
+ 

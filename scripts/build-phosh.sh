@@ -27,6 +27,14 @@
 # xdg_popup, which cannot be mapped on Phosh's layer-shell home screen (the
 # app-grid search entry lost IM focus right after the first pinyin key).
 #
+# 0005 makes ambient.c (auto-brightness) robust: a failed ClaimLight is
+# retried (2 s apart, up to 5 times) instead of leaving auto-brightness dead
+# for the whole session, and a claim that returns before the proxy has a
+# reading (or without starting to poll, seen after a session restart) waits
+# for / re-claims instead of feeding a bogus 0 lux into the brightness
+# buckets. A genuinely dark room still ends up at the 0-10 lux bucket after
+# the bounded re-claims.
+#
 # Needs: git, meson, ninja, gcc, pkg-config, glib2-devel, gtk3-devel,
 # wayland-protocols, libgirepository/docs deps of phosh. Run as root on the
 # tablet.
@@ -67,6 +75,11 @@ if [ ! -f "$s/.wisdom-patched-0004" ]; then
 	patch -d "$s" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/phosh/0004-phosh-0.59.0-fcitx-layer-candidate.patch"
 	: > "$s/.wisdom-patched-0004"
+fi
+if [ ! -f "$s/.wisdom-patched-0005" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/phosh/0005-phosh-0.59.0-ambient-claim-robustness.patch"
+	: > "$s/.wisdom-patched-0005"
 fi
 
 if [ ! -f "$b/build.ninja" ]; then
