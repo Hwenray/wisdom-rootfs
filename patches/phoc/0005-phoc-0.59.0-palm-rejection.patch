@@ -1,0 +1,145 @@
+--- a/src/cursor.c
++++ b/src/cursor.c
+@@ -1695,6 +1695,41 @@
+ }
+ 
+ 
++/*
++ * Cancel all touch points tracked by the cursor. Used by palm rejection when
++ * the pen enters proximity: fingers/palm that were already down become a
++ * cancelled touch sequence. Reuses the normal cancel path so clients get
++ * wl_touch.cancel and gestures see PHOC_EVENT_TOUCH_CANCEL.
++ */
++void
++phoc_cursor_cancel_touch_points (PhocCursor *self, uint32_t time_msec)
++{
++  PhocCursorPrivate *priv = phoc_cursor_get_instance_private (self);
++  GList *ids = g_hash_table_get_keys (priv->touch_points);
++  gboolean any = FALSE;
++
++  for (GList *l = ids; l; l = l->next) {
++    int touch_id = GPOINTER_TO_INT (l->data);
++    struct wlr_touch_cancel_event event = { 0 };
++
++    if (!g_hash_table_lookup (priv->touch_points, GINT_TO_POINTER (touch_id)))
++      continue;
++
++    g_debug ("Palm rejection: cancelling touch point %d", touch_id);
++    event.time_msec = time_msec;
++    event.touch_id = touch_id;
++    handle_touch_cancel (&self->touch_cancel, &event);
++    any = TRUE;
++  }
++  g_list_free (ids);
++
++  if (any) {
++    wlr_seat_touch_notify_frame (self->seat->seat);
++    wlr_seat_touch_send_frame (self->seat->seat);
++  }
++}
++
++
+ /* An implicit grab does not change recipient at a surface boundary. Project
+  * the layout position into the original surface even outside its input
+  * region. Do not clamp: the client may need motion beyond its window. */
+--- a/src/cursor.h
++++ b/src/cursor.h
+@@ -109,6 +109,8 @@
+                                          struct wlr_touch_up_event                       *event);
+ void        phoc_cursor_handle_touch_motion (PhocCursor                                  *self,
+                                              struct wlr_touch_motion_event               *event);
++void        phoc_cursor_cancel_touch_points (PhocCursor                                  *self,
++                                             uint32_t                                     time_msec);
+ void        phoc_cursor_handle_tool_axis (PhocCursor                                     *self,
+                                           struct wlr_tablet_tool_axis_event              *event);
+ void        phoc_cursor_handle_tool_tip (PhocCursor                                      *self,
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -214,6 +214,49 @@
+ }
+ 
+ 
++/*
++ * Palm rejection: the Wacom digitizer reports the pen in proximity before
++ * the tip lands, so any finger/palm touch that starts while a pen tool is
++ * in proximity - or within a short grace period after it left - is dropped.
++ * Without this a resting palm draws strokes, pans or scrolls in note-taking
++ * apps. Pen tools that behave like a mouse are not considered.
++ */
++#define PHOC_PALM_REJECT_GRACE_US (400 * 1000)
++
++static gboolean
++pen_rejects_touch (PhocSeat *seat)
++{
++  if (seat->pen_in_proximity)
++    return TRUE;
++
++  if (seat->pen_out_us == 0)
++    return FALSE;
++
++  return g_get_monotonic_time () - seat->pen_out_us < PHOC_PALM_REJECT_GRACE_US;
++}
++
++
++static void
++phoc_seat_set_pen_proximity (PhocSeat *seat, gboolean in, uint32_t time_msec)
++{
++  if (in) {
++    if (seat->pen_in_proximity)
++      return;
++    seat->pen_in_proximity = TRUE;
++    seat->pen_out_us = 0;
++    /* Fingers/palm that were already down turn into palm touches as soon as
++     * the pen enters range: cancel the active touch sequence(s). */
++    phoc_cursor_cancel_touch_points (seat->cursor, time_msec);
++    return;
++  }
++
++  if (!seat->pen_in_proximity)
++    return;
++  seat->pen_in_proximity = FALSE;
++  seat->pen_out_us = g_get_monotonic_time ();
++}
++
++
+ static void
+ handle_touch_down (struct wl_listener *listener, void *data)
+ {
+@@ -227,6 +270,10 @@
+              output->wlr_output->name);
+     return;
+   }
++  if (pen_rejects_touch (cursor->seat)) {
++    g_debug ("Palm rejection: ignoring touch down %u", event->touch_id);
++    return;
++  }
+   phoc_seat_notify_activity (cursor->seat);
+   phoc_cursor_handle_touch_down (cursor, event);
+ }
+@@ -583,6 +630,13 @@
+ 
+   phoc_seat_notify_activity (cursor->seat);
+ 
++  if (wlr_tool->type != WLR_TABLET_TOOL_TYPE_MOUSE) {
++    if (event->state == WLR_TABLET_TOOL_PROXIMITY_OUT)
++      phoc_seat_set_pen_proximity (cursor->seat, FALSE, event->time_msec);
++    else
++      phoc_seat_set_pen_proximity (cursor->seat, TRUE, event->time_msec);
++  }
++
+   if (wlr_tool->data == NULL)
+     phoc_tablet_tool_new (wlr_tool, cursor->seat);
+ 
+--- a/src/seat.h
++++ b/src/seat.h
+@@ -46,6 +46,10 @@
+   int32_t                         touch_id;
+   double                          touch_x, touch_y;
+ 
++  /* Palm rejection: a pen tool is in proximity, and when it last left */
++  gboolean                        pen_in_proximity;
++  gint64                          pen_out_us;
++
+   /*  If the focused layer is set, views cannot receive keyboard focus */
+   struct wlr_layer_surface_v1    *focused_layer;
+ 

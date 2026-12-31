@@ -26,6 +26,13 @@
 # zwp_tablet_manager_v2 but only scroll on touch drags, so every other client
 # gets the 0003 touch fallback - pen now scrolls the app grid and lists.
 #
+# 0005 adds palm rejection: while a pen tool (anything but a mouse-type
+# tablet tool) is in proximity - and for 400 ms after it left - new touch
+# downs are ignored. Touch points that were already down when the pen
+# enters range are cancelled through the normal touch-cancel path. The
+# pen's own touch fallback (id 100) bypasses handle_touch_down, so the pen
+# still works in non-stylus apps.
+#
 # Needs: git, meson, ninja, gcc, pkg-config, glib2-devel and the phoc runtime
 # dependencies (glib2 gio glesv2 gnome-desktop libinput libdrm pixman wayland
 # wayland-protocols xkbcommon gmobile). Run as root on the tablet.
@@ -66,6 +73,11 @@ if [ ! -f "$s/.wisdom-patched-0004" ]; then
 	patch -d "$s" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/phoc/0004-phoc-0.59.0-pen-touch-for-non-stylus-apps.patch"
 	: > "$s/.wisdom-patched-0004"
+fi
+if [ ! -f "$s/.wisdom-patched-0005" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/phoc/0005-phoc-0.59.0-palm-rejection.patch"
+	: > "$s/.wisdom-patched-0005"
 fi
 
 if [ ! -f "$b/build.ninja" ]; then

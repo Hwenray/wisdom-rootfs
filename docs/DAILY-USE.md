@@ -23,7 +23,7 @@
 | Krita 6.0.5 | 可用：`/usr/local/bin/krita` 走 XWayland `xcb` + Panfrost GL，`QT_XCB_TABLET_LEGACY_COORDINATES=1` 修正 1.5x 缩放下的笔尖偏移；Wayland 原生路径画布不刷新 |
 | GTK 应用的原生 pen | 可用（tablet-v2，压感/倾斜直通） |
 | **笔记应用** | **缺**：只有 Krita（绘画向）和 gnome-notes（无墨水手写）。没有 PDF 批注 / 分页 / 文本搜索 / 录音的笔记工具 |
-| **掌托误触（系统层）** | **缺**：phoc 不抑制触摸。libinput 的 palm detection 只管触摸板。现在全靠应用自己（Krita 靠 tablet API，Xournal++ 可关触摸绘制） |
+| **掌托误触（系统层）** | **已做**：phoc 0005 在笔工具 proximity（及离开后 400 ms）内吞掉新的触摸 down，进入 proximity 时取消已按下的触摸；见 §17。极端情况（笔悬停时想用另一只手拖画布）会失效，暂无一键开关 |
 | **中文输入** | **缺**：ibus 1.5.35 在，但**没有任何拼音引擎**；squeekboard 只有西文布局。笔记里的中文文本、浏览器搜索框都打不了中文 |
 | 横竖屏 | **已可用**：加速度计（LIS2DS12）→ `iio-sensor-proxy` → Phosh 0.59 自动旋转（四方向，无陀螺）；35° 阈值 + 5° 回差，平放不乱转；快捷设置旋转按钮可锁定/长按切固定，见 §15 |
 | 自动亮度 | **已可用**：光感 VEML3328（`wisdom-light`）→ `iio-sensor-proxy` → Phosh 0.59 原生自动亮度（9 档分桶），不用改 rootfs，见 §14 |
@@ -96,7 +96,7 @@
 
 ### P1 — 要改 phoc / 系统配置，体验质变
 
-7. **phoc 掌托识别（第三个补丁）**
+7. **phoc 掌托识别（第三个补丁）**（2026-12-31 已实现为 phoc 0005，见 §17；未加开关，始终生效）
    - 位置：`phoc/seat.c`。跟踪"有 pen 工具处于 proximity 或 tip down"（`wlr_tablet` 的 `tool->proximity` / `BTN_TOUCH`）；进入 proximity 时对已跟踪的 touch 点发 cancel 并丢弃后续 `wl_touch.down/motion/up`，直到全部笔工具离开。
    - 与 0001/0002 同一构建链（`scripts/build-phoc.sh`）；隔离测试可照 PHOSH.md 的 XWayland/XI2 方法做：uinput 笔 + uinput 触摸并发，断言触摸事件被吞。
    - 风险：笔记 app 里"笔悬停时用另一只手拖画布"会失效——留一个 `gsettings`/环境变量开关，默认开。
@@ -773,3 +773,37 @@ about:support 原始数据，测试用 profile 与日志已清理。
     `Failed to release accelerometer cleanly: ServiceUnknown`（旧有、无害），重启后自动重新 claim，
     `lux=68 / LightLevel=68 / 背光 141` 恢复；加速计方向短暂 `undefined` 后恢复。
   - 未强制构造“claim 一直失败”与“真暗室 0 lux claim”路径，逻辑经代码走查与编译验证。
+
+## 17. phoc 掌托抑制 0005（2026-12-31 00:20）
+
+- 文件：`patches/phoc/0005-phoc-0.59.0-palm-rejection.patch`，改 `src/seat.c`、`src/seat.h`、
+  `src/cursor.c`、`src/cursor.h`；`scripts/build-phoc.sh` 加 `.wisdom-patched-0005` 自动套用。
+  平板已编译安装（新二进制 md5 `3d8ee18b54cc8eb4bb49b9d3ffde5139`，备份
+  `/root/phoc-backup-20261231-palm`；源码在 `~/phoc-src`，构建目录 `~/phoc-build`）。
+- 行为：
+  - `PhocSeat` 新增 `pen_in_proximity` / `pen_out_us`。`handle_tool_proximity` 里对非鼠标类笔工具
+    （pen/eraser/…）进入 proximity 时置位并调用 `phoc_cursor_cancel_touch_points()`，把当时还按在屏上的
+    真实触摸点逐一走正常取消路径（`handle_touch_cancel` → 客户端收 `wl_touch.cancel`、手势收
+    `PHOC_EVENT_TOUCH_CANCEL`，最后补发 touch frame）；离开 proximity 时记下 `g_get_monotonic_time()`。
+  - `handle_touch_down` 开头：若 `pen_in_proximity` 或离开后未满 **400 ms**（`PHOC_PALM_REJECT_GRACE_US`），
+    直接丢弃该触摸 down（`g_debug "Palm rejection: ignoring touch down"`）。被丢掉的 down 不进入
+    `phoc_cursor` 的 touch point 表，后续 motion/up/cancel 会因 `phoc_cursor_is_active_touch_id()` 为假被自然忽略。
+  - 笔在非手写 app 里的触摸回退（0003/0004 的虚拟 touch id 100，走 `phoc_cursor_handle_tool_tip`）不经过
+    `handle_touch_down`，所以不被掌托抑制影响。手写 app 的 tablet-v2 事件也照旧。
+  - 暂无一键开关（始终生效）；笔靠近屏幕或离开后 400 ms 内的手指触摸会被当掌托吞掉。
+- 上机验证（2026-12-31 00:20，Phosh 竖屏主屏，home 图标“计算器”作为触摸目标）：
+  - 用 `xtouch`（uinput 触摸屏，坐标按竖屏映射 `px=1920-Y, py=X`：计算器图标屏幕 (412,382) →
+    `xtouch 1538 412 80`）点计算器图标：`gnome-calculator` 启动（基线触摸正常）。
+  - 用 `xhover`（uinput 平板笔，`BTN_TOOL_PEN=1` 悬停 9 s，无 tip）悬停期间用 `xtouch` 点同一图标：
+    进程未启动（`pgrep` 为空），`grim` 截图仍是主屏 1.74 MB（基线图标启动后是计算器界面 72 KB）。
+  - 悬停结束、等笔进程退出再等 1 s（超过 400 ms 宽限）后再次 `xtouch` 点击：`gnome-calculator`
+    启动（pid 36928）、截图变计算器界面 —— 触摸恢复。
+  - 调试时曾临时在 `seat.c` 加 `g_message("DBG ...")` 并开 `G_MESSAGES_DEBUG="phoc-seat phoc-wlroots"`，
+    已全部还原（/etc/environment 恢复 `/root/environment.bak-palm`，最终二进制 `strings` 无 DBG）。
+- 测试踩坑（libinput 1.33 的 proximity timer quirk）：`libinput-plugin-tablet-proximity-timer.c`
+  对所有平板笔设备在 `BTN_TOOL_PEN=1` 后若 **50 ms 内没有新事件**，会注入 `BTN_TOOL_PEN=0`
+  强制 proximity-out（它假设真实笔悬停时会每 ~2 ms 连续发包）。所以 uinput 笔测试程序必须在悬停期间
+  持续发事件（`xhover` 每 10 ms 重发一次 `ABS_DISTANCE`），只发一帧的话 50 ms 后就被 libinput 判离屏，
+  表现为“掌托抑制没生效”。真实 Wacom 笔不受影响。
+  - 另：libinput 会忽略缺 `resolution` 的平板设备（`missing tablet capabilities: resolution`），
+    uinput 设备要用 `UI_ABS_SETUP` 给 ABS_X/ABS_Y 设非 0 resolution（`xhover.c` 设 100）。
