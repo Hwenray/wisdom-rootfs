@@ -18,11 +18,13 @@
 # point and gesture history is cleaned up.
 #
 # 0003 makes the pen behave like a finger (wl_touch down/motion/up, private
-# touch id 100) on those pointer-fallback surfaces instead of a mouse button:
-# GTK and Firefox scroll app grids, lists and web pages on touch drags, but a
-# mouse-button drag only selects. Hovering still warps the pointer. Clients
-# that bind zwp_tablet_manager_v2 (Krita, rnote, XWayland tablet apps) are
-# unaffected.
+# touch id 100) instead of a mouse button; hovering still warps the pointer.
+#
+# 0004 restricts real tablet-v2 events to drawing apps (Krita, rnote,
+# Xournal++, GIMP, Inkscape, MyPaint, Drawpile) by app_id / XWayland class.
+# GTK3 apps (including Phosh's home screen and app grid) bind
+# zwp_tablet_manager_v2 but only scroll on touch drags, so every other client
+# gets the 0003 touch fallback - pen now scrolls the app grid and lists.
 #
 # Needs: git, meson, ninja, gcc, pkg-config, glib2-devel and the phoc runtime
 # dependencies (glib2 gio glesv2 gnome-desktop libinput libdrm pixman wayland
@@ -59,6 +61,11 @@ if [ ! -f "$s/.wisdom-patched-0003" ]; then
 	patch -d "$s" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/phoc/0003-phoc-0.59.0-tablet-touch-fallback.patch"
 	: > "$s/.wisdom-patched-0003"
+fi
+if [ ! -f "$s/.wisdom-patched-0004" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/phoc/0004-phoc-0.59.0-pen-touch-for-non-stylus-apps.patch"
+	: > "$s/.wisdom-patched-0004"
 fi
 
 if [ ! -f "$b/build.ninja" ]; then

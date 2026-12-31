@@ -1,0 +1,110 @@
+diff --git a/src/seat.c b/src/seat.c
+index e937c11..0ad2781 100644
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -31,6 +31,8 @@
+ #include <wlr/types/wlr_primary_selection.h>
+ #include <wlr/types/wlr_tablet_v2.h>
+ #include <wlr/types/wlr_xcursor_manager.h>
++#include <wlr/types/wlr_subcompositor.h>
++#include <wlr/types/wlr_xdg_shell.h>
+ 
+ #include <libinput.h>
+ #include <linux/input-event-codes.h>
+@@ -258,6 +260,76 @@ handle_touch_motion (struct wl_listener *listener, void *data)
+ }
+ 
+ 
++/*
++ * The pen is a finger for most clients.  GTK apps (including Phosh's own
++ * home screen and app grid) bind zwp_tablet_manager_v2, but GTK3 only
++ * scrolls lists and pages on touch drags - a stylus drag or a held pointer
++ * button only selects.  So only drawing apps get real tablet events
++ * (pressure/tilt/eraser); every other client gets the touch fallback from
++ * phoc_cursor_handle_tool_tip() / phoc_cursor_handle_tool_touch_motion().
++ */
++static const char *const stylus_apps[] = {
++  "krita", "org.kde.krita",
++  "rnote", "com.github.flxzt.rnote",
++  "xournalpp", "com.github.xournalpp.xournalpp",
++  "gimp", "org.gimp.gimp",
++  "inkscape", "org.inkscape.inkscape",
++  "mypaint", "org.mypaint.mypaint",
++  "drawpile", "org.drawpile.drawpile",
++  NULL
++};
++
++
++static bool
++surface_wants_stylus (struct wlr_surface *surface)
++{
++  const char *app_id = NULL;
++  g_autofree char *id = NULL;
++
++  for (guint i = 0; i < 32 && surface && !app_id; i++) {
++    struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface (surface);
++
++    if (xdg && xdg->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL && xdg->toplevel) {
++      app_id = xdg->toplevel->app_id;
++      break;
++    }
++    if (xdg && xdg->role == WLR_XDG_SURFACE_ROLE_POPUP && xdg->popup) {
++      surface = xdg->popup->parent;
++      continue;
++    }
++#ifdef PHOC_XWAYLAND
++    {
++      struct wlr_xwayland_surface *xw = wlr_xwayland_surface_try_from_wlr_surface (surface);
++
++      if (xw) {
++        app_id = xw->class ? xw->class : xw->instance;
++        break;
++      }
++    }
++#endif
++    {
++      struct wlr_subsurface *sub = wlr_subsurface_try_from_wlr_surface (surface);
++
++      if (sub) {
++        surface = sub->parent;
++        continue;
++      }
++    }
++    break;
++  }
++
++  if (!app_id)
++    return false;
++
++  id = g_ascii_strdown (app_id, -1);
++  for (guint i = 0; stylus_apps[i]; i++) {
++    if (g_str_equal (id, stylus_apps[i]))
++      return true;
++  }
++  return false;
++}
++
++
+ static bool
+ handle_tablet_tool_position (PhocCursor             *cursor,
+                              PhocTablet             *tablet,
+@@ -312,7 +384,8 @@ handle_tablet_tool_position (PhocCursor             *cursor,
+ 
+   surface = phoc_desktop_wlr_surface_at (desktop, lx, ly, &sx, &sy, NULL);
+   if (!surface || !phoc_seat_is_input_allowed (cursor->seat, surface->resource) ||
+-      !wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2)) {
++      !wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2) ||
++      !surface_wants_stylus (surface)) {
+     wlr_tablet_v2_tablet_tool_notify_proximity_out (v2);
+     return false;
+   }
+@@ -338,7 +411,8 @@ update_tool_hover (PhocCursor *cursor, PhocTablet *tablet, PhocTabletTool *tool,
+                                          &sx, &sy, NULL);
+   if (surface && !phoc_seat_is_input_allowed (cursor->seat, surface->resource))
+     surface = NULL;
+-  if (surface && wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2)) {
++  if (surface && wlr_surface_accepts_tablet_v2 (surface, tablet->tablet_v2) &&
++      surface_wants_stylus (surface)) {
+     if (v2->focused_surface != surface) {
+       wlr_tablet_v2_tablet_tool_notify_proximity_in (v2, tablet->tablet_v2, surface);
+       wlr_tablet_v2_tablet_tool_notify_motion (v2, sx, sy);
