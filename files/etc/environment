@@ -4,3 +4,13 @@
 # Syntax: simple "KEY=VAL" pairs on separate lines
 #
 GSK_RENDERER=cairo
+# fcitx5 pinyin for Chinese text in GTK (2/3/4), Qt, XIM and SDL apps.
+# fcitx5 runs with --disable wayland,waylandim (see the autostart override):
+# on Phosh the Wayland input-method frontend would fight squeekboard and the
+# text-input path bypasses fcitx5 in apps that use the IM module.
+GTK_IM_MODULE=fcitx
+QT_IM_MODULE=fcitx
+QT_IM_MODULES=fcitx;wayland;ibus
+XMODIFIERS=@im=fcitx
+SDL_IM_MODULE=fcitx
+GLFW_IM_MODULE=ibus

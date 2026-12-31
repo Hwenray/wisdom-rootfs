@@ -34,6 +34,15 @@ if ! grep -q '^GSK_RENDERER=cairo$' /etc/environment 2>/dev/null; then
 	printf 'GSK_RENDERER=cairo\n' >> /etc/environment
 fi
 
+# fcitx5 (pinyin) as the session input method for every toolkit. The
+# matching profile (pinyin first, keyboard-us second) goes to the alarm
+# user below; wvkbd is the on-screen keyboard (see wisdom-osk).
+for kv in GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx 'QT_IM_MODULES=fcitx;wayland;ibus' \
+	XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx GLFW_IM_MODULE=ibus; do
+	k=${kv%%=*}
+	grep -q "^$k=" /etc/environment 2>/dev/null || printf '%s\n' "$kv" >> /etc/environment
+done
+
 install -m 644 "$here/files/etc/systemd/system/zram-swap.service" \
 	/etc/systemd/system/zram-swap.service
 ln -sf ../zram-swap.service \
@@ -87,6 +96,25 @@ install -m 755 "$here/files/usr/local/bin/bili" /usr/local/bin/bili
 install -d /usr/share/applications
 install -m 644 "$here/files/usr/share/applications/bili.desktop" \
 	/usr/share/applications/bili.desktop
+
+# Chinese input on a touch tablet: fcitx5 pinyin + wvkbd as the on-screen
+# keyboard. fcitx5 is started with the Wayland frontends disabled (they
+# would fight squeekboard and bypass the GTK/Qt IM modules); wvkbd types via
+# zwp_virtual_keyboard_v1 so the app's IM module hands the keys to fcitx5.
+# The wvkbd binary itself is built by scripts/build-wvkbd.sh.
+install -m 755 "$here/files/usr/local/bin/wisdom-osk" /usr/local/bin/wisdom-osk
+install -m 644 "$here/files/usr/share/applications/wisdom-osk.desktop" \
+	/usr/share/applications/wisdom-osk.desktop
+install -m 644 "$here/files/etc/xdg/autostart/wisdom-osk.desktop" \
+	/etc/xdg/autostart/wisdom-osk.desktop
+install -m 644 "$here/files/etc/xdg/autostart/org.fcitx.Fcitx5.desktop" \
+	/etc/xdg/autostart/org.fcitx.Fcitx5.desktop
+if id alarm >/dev/null 2>&1; then
+	home=$(getent passwd alarm | cut -d: -f6)
+	install -d -m 700 "$home/.config/fcitx5"
+	install -m 600 "$here/files/etc/fcitx5/profile" "$home/.config/fcitx5/profile"
+	chown -R alarm:alarm "$home/.config/fcitx5"
+fi
 
 # Free RAM on the 3 GiB tablet: GNOME's file indexer (localsearch) and the
 # gnome-software background service are not needed for notes/drawing +

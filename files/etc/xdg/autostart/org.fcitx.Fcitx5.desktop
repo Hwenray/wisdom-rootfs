@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Start Input Method
+Name[zh_CN]=启动输入法
+Comment=Start Input Method
+Comment[zh_CN]=启动输入法
+Exec=/usr/bin/fcitx5 --disable wayland,waylandim
+Icon=fcitx
+NoDisplay=true
+Terminal=false
+Categories=System;Utility;
+StartupNotify=false
+X-GNOME-AutoRestart=false
+X-GNOME-Autostart-Notify=false
+X-KDE-autostart-after=panel
+X-KDE-StartupNotify=false

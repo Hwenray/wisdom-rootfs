@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Toggle the on-screen keyboard (wvkbd) used together with fcitx5 pinyin.
+#
+# Why not squeekboard: squeekboard only talks text-input-v3 and commits whole
+# strings, so fcitx5 never sees the keys. wvkbd instead emits real key events
+# through zwp_virtual_keyboard_v1; they reach the focused app's input-method
+# module (GTK_IM_MODULE=fcitx), fcitx5 composes pinyin and shows its candidate
+# window, and tapping a candidate commits the Chinese text. Verified on the
+# SM-P200: touch taps n-i-h-a-o -> candidates -> tap -> 你好 in the app.
+#
+# wvkbd runs on the "top" layer, below Phosh's overlay (home bar / overview),
+# so a bottom-edge swipe still opens the overview while the keyboard is up.
+#
+# usage: wisdom-osk [toggle|--autostart|--show|--hide]
+set -u
+BIN=/usr/local/bin/wvkbd-mobintl
+case "${1:-toggle}" in
+	--autostart) mode=hidden ;;
+	--show) mode=show ;;
+	--hide) mode=hide ;;
+	*) mode=toggle ;;
+esac
+
+if [ ! -x "$BIN" ]; then
+	echo "wisdom-osk: $BIN is missing, run scripts/build-wvkbd.sh" >&2
+	exit 1
+fi
+
+pids=$(pgrep -x wvkbd-mobintl 2>/dev/null || true)
+if [ -n "$pids" ]; then
+	case "$mode" in
+		hidden) exit 0 ;;
+		hide) kill -USR1 $pids ;;
+		show) kill -USR2 $pids ;;
+		toggle) kill -RTMIN $pids ;;
+	esac
+	exit 0
+fi
+
+case "$mode" in
+	hide) exit 0 ;;
+	hidden)
+		"$BIN" --hidden --no-popup --wayland-layer top --non-exclusive \
+			-L 300 -H 340 >/dev/null 2>&1 &
+		;;
+	*)
+		"$BIN" --no-popup --wayland-layer top --non-exclusive \
+			-L 300 -H 340 >/dev/null 2>&1 &
+		;;
+esac

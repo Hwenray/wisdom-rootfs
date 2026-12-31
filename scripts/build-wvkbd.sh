@@ -1,0 +1,45 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Build wvkbd (the wlroots on-screen keyboard) and install it as
+# /usr/local/bin/wvkbd-mobintl for wisdom-osk.
+#
+# wvkbd is already in some distros, but not in Arch Linux ARM. The tablet
+# could not reach github.com reliably, so wvkbd.tar.gz can be dropped next
+# to this script (or in $1) instead of being downloaded:
+#   curl -LO https://codeload.github.com/jjsullivan5196/wvkbd/tar.gz/refs/heads/master
+#   mv master wvkbd.tar.gz
+#
+# Needs (Arch): gcc make pkgconf cairo pango wayland wayland-protocols
+#   libxkbcommon. scdoc is only for the man page and is optional.
+# Usage: scripts/build-wvkbd.sh [tarball]
+
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+tar=${1:-}
+work=${WORK:-/tmp/wvkbd-build}
+dst=/usr/local/bin/wvkbd-mobintl
+
+if [ -z "$tar" ]; then
+	for c in "$here/wvkbd.tar.gz" "$here/../wvkbd.tar.gz" /tmp/wvkbd.tar.gz; do
+		[ -f "$c" ] && tar=$c && break
+	done
+fi
+rm -rf "$work"
+mkdir -p "$work"
+if [ -n "$tar" ] && [ -f "$tar" ]; then
+	tar -xzf "$tar" -C "$work"
+else
+	git clone --depth 1 https://github.com/jjsullivan5196/wvkbd.git "$work/src"
+fi
+src=$(find "$work" -maxdepth 2 -name main.c -printf '%h\n' | head -n 1)
+[ -n "$src" ] || { echo "wvkbd source not found in $work" >&2; exit 1; }
+cd "$src"
+# scdoc is only needed for the man page; the binary is linked before it.
+make -j"${JOBS:-3}" wvkbd-mobintl 2>&1 | tail -5 || {
+	# older Makefile has no explicit target; fall through to plain make
+	make -j"${JOBS:-3}" 2>&1 | tail -5 || true
+}
+[ -x wvkbd-mobintl ] || { echo "wvkbd-mobintl was not built" >&2; exit 1; }
+install -d "$(dirname "$dst")"
+install -m 755 wvkbd-mobintl "$dst"
+echo "installed $dst"

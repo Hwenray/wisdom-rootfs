@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=屏幕键盘
+Name[en]=On-screen keyboard
+Comment=显示/隐藏屏幕键盘（配合 fcitx5 拼音输入）
+Comment[en]=Toggle the wvkbd on-screen keyboard (works with fcitx5 pinyin)
+Exec=/usr/local/bin/wisdom-osk toggle
+Icon=input-keyboard-symbolic
+Terminal=false
+Categories=Utility;
+StartupNotify=false
