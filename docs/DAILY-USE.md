@@ -25,7 +25,7 @@
 | **笔记应用** | **缺**：只有 Krita（绘画向）和 gnome-notes（无墨水手写）。没有 PDF 批注 / 分页 / 文本搜索 / 录音的笔记工具 |
 | **掌托误触（系统层）** | **缺**：phoc 不抑制触摸。libinput 的 palm detection 只管触摸板。现在全靠应用自己（Krita 靠 tablet API，Xournal++ 可关触摸绘制） |
 | **中文输入** | **缺**：ibus 1.5.35 在，但**没有任何拼音引擎**；squeekboard 只有西文布局。笔记里的中文文本、浏览器搜索框都打不了中文 |
-| 横竖屏 | 只靠加速度计自动旋转（无陀螺），切换有延迟/抖动，没有快速锁定/手动切换入口 |
+| 横竖屏 | **已可用**：加速度计（LIS2DS12）→ `iio-sensor-proxy` → Phosh 0.59 自动旋转（四方向，无陀螺）；35° 阈值 + 5° 回差，平放不乱转；快捷设置旋转按钮可锁定/长按切固定，见 §15 |
 | 自动亮度 | **已可用**：光感 VEML3328（`wisdom-light`）→ `iio-sensor-proxy` → Phosh 0.59 原生自动亮度（9 档分桶），不用改 rootfs，见 §14 |
 | 导出/同步 | 无 syncthing/rsync 服务；只能 ssh/scp 或拔 microSD |
 
@@ -710,3 +710,40 @@ about:support 原始数据，测试用 profile 与日志已清理。
   `on_ambient_claimed` 里可能先拿到缓存 0 的竞态。
 - 同一个 `iio-sensor-proxy` 的加速度计（`lis2ds12`，`iio:device0`）也正常：`HasAccelerometer=true`、
   `AccelerometerOrientation` 随姿态更新，Phosh 自带自动旋转开关可用（无陀螺，仅四方向，切换有延迟）。
+
+## 15. 加速度计自动旋转验证（2026-12-31 23:55）
+
+结论：**自动旋转已在工作，不需要改任何东西**；本轮做了实测和记录。
+
+### 链路
+
+- 硬件：ST **LIS2DS12** 三轴加速度计（`st_accel_i2c` + `st_sensors`，overlay `accelerometer.dtbo`
+  挂在 `i2c-8 0x1d`），IIO `/sys/bus/iio/devices/iio:device0`（`name=lis2ds12`），
+  `in_accel_{x,y,z}_raw` + `scale=0.000598`；平放桌面实测 (1104, 252, 16152) ≈ (0.66, 0.15, 9.66) m/s²。
+- `iio-sensor-proxy 3.9` 标成 `iio-poll-accel`，DBus `HasAccelerometer=true`、
+  `AccelerometerOrientation`（`normal`/`left-up`/`right-up`/`bottom-up`/`undefined`）随姿态更新。
+  算法（`orientation.c`）用 atan2 求倾角：|角度| > **35°** 才换方向，同轴换向有 **5°** 回差；
+  平板平放（倾角 <35°）保持上一个方向不抖动。无陀螺，只有四方向，没有拿起到竖屏的自动判断。
+- Phosh 0.59 `rotation-manager.c`：有加速计时 claim（截图时 `ClaimAccelerometer`），映射
+  `normal→transform 0`（竖屏正向，1200x1920）、`right-up→270`、`bottom-up→180`、`left-up→90`
+  （90/270 为横屏 1920x1200，逻辑宽高互换）；锁屏时若被判定为 phone 模式不转；屏幕熄灭时释放
+  加速计、亮屏后重新 claim。锁定键是 `org.gnome.settings-daemon.peripherals.touchscreen orientation-lock`
+  （当前 `false`）；快捷设置里的旋转按钮：自动模式下点按切换锁定/解锁，长按切换“自动/固定手动”
+  （固定模式点按在 0° 与 270° 间切换），对应 `quick-settings.c` 的 `on_rotate_clicked/long_pressed`。
+
+### 上机实测（用户手持转动时观测）
+
+- 23:48–23:49 用户摆弄平板期间依次观测到三组对应关系，全部与源码映射一致：
+  `right-up` ↔ `wlr-randr Transform: 270`；`bottom-up` ↔ `180`；`left-up` ↔ `90`。
+- phoc 日志（`-t phoc`）在 23:48:53、23:48:54、23:49:03 出现多次
+  `connector DSI-1: Modesetting with 1200x1920 @ 59.955 Hz`，即每次方向变化都实际重新
+  modeset 了输出；当前状态 `AccelerometerOrientation="left-up"`、`Transform: 90`、
+  `wlr-randr` 模式 1200x1920、`grim` 截图 1920x1200 横屏，画面里“移动设备设置”窗口与
+  屏幕键盘均正向铺满（不是歪的/倒的），说明应用跟着转。
+- 23:49:15 日志 `Power key pressed short` → phoc `connector DSI-1: Turning off`，`wlr-randr`
+  显示 `Enabled: no`；用 `gdbus call --session --dest org.gnome.ScreenSaver --object-path
+  /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive false` 可唤醒（xtouch 注入
+  触摸不唤醒）。熄屏期间不旋转。
+- 局限：无陀螺，只有四方向；切换有约 0.5–1 s 延迟；平放时倾角 <35° 保持上一方向不转；平板斜靠在
+  支架上如果倾角超过阈值仍会按重力方向判定。`normal`（竖屏正向）本次没有在物理姿态上捕获到，
+  映射来自源码，其余三方向已实测。
