@@ -63,6 +63,13 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   `/usr/lib/phosh/phosh`.
 - `scripts/build-wvkbd.sh` — builds wvkbd (not packaged in ALARM) as
   `/usr/local/bin/wvkbd-mobintl` for `wisdom-osk`.
+- `src/wisdom-camera/` + `scripts/build-camera.sh` — the lightweight camera
+  app (V4L2 raw 10-bit Bayer capture, software bilinear demosaic, sensor
+  exposure/gain auto control, preview + JPEG shutter, front/rear switch),
+  installed as `/usr/local/bin/wisdom-camera` with the
+  `wisdom-camera.desktop` launcher "相机 (Wisdom)". Needed because the two
+  sensors only output BA10 GRBG raw (no ISP driver), which GNOME Camera /
+  Webcamoid cannot consume.
 - `scripts/build-fcitx5-gtk.sh` — builds the patched GTK3 IM module
   `/usr/lib/gtk-3.0/3.0.0/immodules/im-fcitx5.so` (needs cmake,
   extra-cmake-modules, gtk3, gtk-layer-shell on the build host).
@@ -120,7 +127,15 @@ The tablet's rootfs is **Arch Linux ARM (aarch64)**. From scratch:
    app's IM module hands keys to fcitx5; tap a candidate in the fcitx5
    candidate window to commit Chinese text. Verified on the tablet:
    mousepad and Phosh app-grid search (n-i-h-a-o → candidates → tap → 你好).
-7. For a serial root shell on `ttyGS0`, run `./apply.sh --usb-shell`
+7. Camera: build the lightweight raw-Bayer camera app with
+   `scripts/build-camera.sh` (needs gcc, pkg-config, gtk3, gdk-pixbuf2 on the
+   tablet). `apply.sh` installs the "相机 (Wisdom)" desktop entry. The app
+   captures `/dev/video2` (rear 3264x2448) or `/dev/video1` (front
+   2592x1944) in V4L2 BA10 GRBG, demosaics in software, drives the sensor's
+   `exposure` / `analogue_gain` subdev controls for auto exposure, and saves
+   `~/Pictures/Camera/IMG_*.jpg`; standard camera apps cannot use these raw
+   sensors (no ISP driver).
+8. For a serial root shell on `ttyGS0`, run `./apply.sh --usb-shell`
    (creates `/etc/wisdom/usb-root-shell`; delete the file to turn it off).
 
 Then install the boot image from wisdom-linux as described in that

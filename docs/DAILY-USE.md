@@ -610,3 +610,49 @@ about:support 原始数据，测试用 profile 与日志已清理。
   需要专门的采集 + 软件去马赛克应用（V4L2 抓 BA10 raw → demosaic →
   预览/保存）。当前驱动已验证：前置 `/dev/video1` 2592x1944 BA10 GRGR/BGBG
   默认格式可流，后置 `/dev/video2` 3264x2448。
+
+## 13. 轻量相机应用 wisdom-camera（2026-12-31 18:05）
+
+- 源码：`src/wisdom-camera/wisdom-camera.c`（GTK3 + C，约 700 行），
+  `scripts/build-camera.sh` 在平板编译安装到 `/usr/local/bin/wisdom-camera`；
+  桌面入口 `files/usr/share/applications/wisdom-camera.desktop`
+  （“相机 (Wisdom)”，由 `apply.sh` 安装）。
+- 设备与格式：
+  - 默认后置 `/dev/video2`（CSIS1 3264x2448，s5k4ha），切换前置
+    `/dev/video1`（CSIS0 2592x1944，s5k5e9），两者都是 `BA10`（10-bit
+    Bayer GRBG，每像素 16-bit 小端低 10 位，黑电平约 64，bytesperline=2×宽）。
+  - 预览：在 G 站点每 8 px（后置→408×306）/ 6 px（前置→432×324）采样，
+    R=左右平均、B=上下平均做双线性去马赛克；每 3 帧处理 1 帧 → 约 10 fps；
+    主线程用 `CAIRO_FILTER_NEAREST` 放大到窗口（bilinear 版 CPU 122%，
+    nearest 版 69%：主线程 ~26% + 采集线程 ~44%）。
+  - 拍照：整帧 `memcpy` 到缓存后做全分辨率双线性去马赛克（8 MP），经
+    GdkPixbuf 存 JPEG（quality 90，失败回退 PNG）到
+    `~/Pictures/Camera/IMG_YYYYMMDD_HHMMSS.jpg`。
+  - 性能关键：CSIS 的 mmap 缓冲在 DMA coherent（uncached）内存，直接按像素
+    读极慢（采集线程单核 96%）；预览改为每输出行只 `memcpy` 需要的 3 行到
+    缓存 buffer 再算；整帧也先拷到缓存再去马赛克；CSIS 驱动不支持
+    USERPTR（`VIDIOC_REQBUFS` EINVAL）。
+  - 自动曝光/白平衡：
+    - 子设备控制：`/dev/v4l-subdev1`（后置）、`/dev/v4l-subdev0`（前置）
+      有 `exposure`（后置 1..2534 默认 1267，前置 2..2025 默认 1012）与
+      `analogue_gain`（32..512 默认 32）；`/dev/v4l-subdev2` 是 VCM 的
+      `focus_absolute`（暂未使用）。启动时曝光×1.5、增益×3，之后按预览
+      统计（归一化均值目标 0.16，每 4 帧调整，倍率限 0.85..1.18）调整
+      `analogue_gain`，到边界再调 `exposure`。
+    - 软件侧仍保留 0.5..16 的指数增益与灰度世界 AWB（R/B 增益 0.5..3.0），
+      黑电平 64、白 1023、gamma 2.2 LUT（预生成 gamma 表，避免每帧 3×1024
+      次 pow）。
+    - 实测暗室内曝光/增益会顶到 2534/512，噪点明显（无 ISP 降噪/去噪）；
+      正常光照下画面正常。前置预览左右镜像，保存不镜像。
+- 上机验证（重启会话后的干净 Phosh 状态）：
+  - 从 SSH 启动 `wisdom-camera`：窗口显示预览，状态“后置 · 3264x2448”；
+    触摸“拍照”保存
+    `/home/alarm/Pictures/Camera/IMG_20261231_180257.jpg`
+    （3264×2448，3.96 MB，JPEG 可打开），日志 `saved ...`；
+    触摸“切换”后子设备改为 `/dev/v4l-subdev0`（exposure 1518、gain 306），
+    状态变“前置 · 2592x1944”，预览镜像且正常。
+  - 注意：若在 Phosh 概览仍打开时通过 SSH 启动窗口，测试中发现窗口收不到
+    触摸/笔/键盘事件（phoc 输入仍在概览层），重启 LightDM 后正常；从应用
+    网格正常启动不受影响。
+- 局限：10 fps 取景；最近邻放大略糊；低光噪点大；暂无对焦/闪光灯/录像。
+  GNOME Camera（Flatpak）和 Webcamoid 仍无法使用这两个 raw sensor。
