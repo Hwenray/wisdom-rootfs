@@ -695,8 +695,10 @@ about:support 原始数据，测试用 profile 与日志已清理。
   日志确认了 `Handling driver refcounting method 'ClaimLight'`、`Light read from iio:device1: ...`、
   `Emitted light changed: ...`；**验证完已删除**并重启代理，phosh 自动重新 claim，`LightLevel` 71–72、
   背光 141 正常。
-- 尚未做物理遮光测试（挡光/照光看桶切换）：需要平板旁的人配合；临时再加一次 debug drop-in
-  或直接看 `LightLevel` 与 `/sys/class/backlight/14870000.dsi.0/brightness` 即可。
+- 物理遮光测试通过（23:46 用户配合）：手遮住顶部边框（前置摄像头附近）后
+  `in_illuminance_input` 79→0、`LightLevel` 72→0，背光 **141→27**（10% 桶：`2+253*0.10≈27`）；
+  拿开后照度回升到 128–131 lux（比遮之前亮，手移开带来的光/角度变化），`LightLevel` 131–132，
+  背光 **27→141**（55% 桶），全程约 1 s 内完成过渡。
 
 ### 使用与可改进
 
