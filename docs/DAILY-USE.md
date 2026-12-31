@@ -439,3 +439,85 @@
   rnote 只能 cairo 软件渲染，重绘靠 CPU。
 - 建议笔记主用 Xournal++（GTK3 cairo 更轻），rnote 仅偶尔涂画；内存已无
   换页因素（重启后 MemAvailable ~1.8 GB，swap 0）。
+
+---
+
+## 10. 追加修复（2026-12-31 傍晚）：笔滑动、屏幕键盘自动弹出、Phosh 搜索中文
+
+### 10.1 笔滑动在 Phosh 选应用（「显示全部应用」网格）仍不行 —— 根因与修复
+
+- 上一轮 0003 只在 `!tablet_v2`（客户端不接受 zwp_tablet_manager_v2）时走
+  wl_touch 回退，但 GTK3 应用（包括 Phosh 自己的主屏/应用网格）其实也绑定
+  tablet-v2，于是笔事件仍按平板事件发给 GTK3；GTK3 只在触摸拖动时滚动，不认
+  笔拖动。之前「已验证」的截图其实只是状态/时钟变化（注入工具 `xpen` 在设备
+  创建后只等 0.5 s，libinput 还没接管设备，事件全丢；改成等 2.2 s 后输入才
+  真正生效）。
+- phoc 0004（`patches/phoc/0004-phoc-0.59.0-pen-touch-for-non-stylus-apps.patch`）：
+  只有绘图应用的 app_id / XWayland class 在白名单里
+  （krita / org.kde.krita、rnote / com.github.flxzt.rnote、xournalpp /
+  com.github.xournalpp.xournalpp、gimp、inkscape、mypaint、drawpile）才发
+  tablet-v2 事件；其余客户端（Phosh 主屏/网格、Firefox、文本应用等）一律
+  走 0003 的触摸回退。`surface_wants_stylus()` 沿 xdg popup / subsurface
+  父链取 toplevel app_id。
+- 实测（注入笔）：进入「显示全部应用」后，笔上下滑动可翻页（Krita、Rnote
+  等第二页可见），触摸同样正常；普通应用窗口内鼠标指针仍跟随笔悬停。
+
+### 10.2 屏幕键盘自动弹出（尤其是 Phosh 搜索）
+
+- `wisdom-osk-daemon`（新增，Python，调用系统 `dbus-monitor`）：监听会话总线
+  上 `org.fcitx.Fcitx.InputContext1` 的 `FocusIn` / `FocusOut` / `DestroyIC`
+  调用。任意 GTK/Qt 应用（用 fcitx IM 模块）的输入框获得/失去输入法焦点时
+  调用 `wisdom-osk --show` / `--hide`；FocusOut 后延迟 0.25 s 再隐藏，避免
+  切换焦点闪烁。自启动改为运行该守护进程（它启动隐藏的 wvkbd）。
+- wvkbd 从 `top` 层改到 `overlay` 层：Phosh 主屏也是 top 层，top 层的键盘
+  会被主屏/应用网格盖住，只有 overlay 才能在 Phosh 搜索框上显示。
+- wvkbd 补丁（`patches/wvkbd/0001-wvkbd-add-margin-bottom.patch`）：新增
+  `--margin-bottom N`，并把 wlr-layer-shell 绑定提升到 v4 以调用
+  `set_margin`。`wisdom-osk` 用 `--margin-bottom 48` 把键盘抬高 48 px，
+  底部留出 Phosh home bar 条：键盘在时从底边往上划仍能进入概览（在
+  mousepad 中实测：弹出键盘后底部上划 → 概览显示 mousepad 卡片）。
+- 实测：点 Phosh 搜索框 → 键盘自动弹出（overlay，盖在主屏之上、底部留白）；
+  mousepad 点文本框 → 键盘自动弹出；失去焦点 → 自动隐藏。
+
+### 10.3 Phosh 搜索框里中文无法输入 —— 根因与修复
+
+- 现象：自动弹出键盘后，输入第一个拼音字母约 0.4–0.5 s 后搜索框失焦、预编辑
+  被清空，fcitx 收到 `FocusOut`。Phoc 日志同时出现
+  `Timeout (3000ms) expired with configures pending`，Phosh 日志出现
+  `Couldn't map as window ... as popup because it doesn't have a parent`。
+- 根因：Phosh 主屏/搜索是 layer-shell 表面；fcitx5-gtk 的 GTK3 输入法模块把
+  候选窗做成 `GTK_WINDOW_POPUP`，GTK3 Wayland 需要 xdg_toplevel 父表面才能
+  映射 xdg_popup，layer-shell 表面没有 → 候选窗永远无法 map，之后 GTK 把
+  输入焦点丢掉。
+- 修复两块：
+  1. `patches/fcitx5-gtk/0001-fcitx5-gtk-layer-shell-candidate.patch`（基于
+     fcitx5-gtk 5.1.8）：当环境变量 `FCITX_GTK_LAYER_POPUP` 存在时，GTK3
+     候选窗改为 `GTK_WINDOW_TOPLEVEL` + gtk-layer-shell：overlay 层、锚定
+     左上、keyboard mode none、按光标矩形放在搜索框下方并裁剪在屏幕内；
+     其它应用仍走原 xdg_popup 路径。构建脚本
+     `scripts/build-fcitx5-gtk.sh`（需 cmake、extra-cmake-modules、gtk3、
+     gtk-layer-shell；平板上已安装前两者并完成编译安装）。
+  2. `patches/phosh/0004-phosh-0.59.0-fcitx-layer-candidate.patch`：phosh
+     `main.c` 在 `gtk_init` 前 `g_setenv("FCITX_GTK_LAYER_POPUP", "1")`，
+     只让 phosh 进程内的候选窗走 layer-shell。
+- 实测：Phosh 搜索框点入 → 键盘自动弹出；点 n-i-h-a-o → 搜索框内联预编辑
+  `ni hao`、下方出现候选条（1. 你好 2. 👋 3. 你毫 …，白底候选窗显示在
+  overlay 层）；点候选 → 中文提交进搜索框（依次验证过「你好」和点击第二候选
+  提交 emoji），焦点保持、键盘不消失。mousepad 中候选窗路径不变，仍正常。
+- 中间排查结论（已还原未入库）：禁用 Phosh `on_search_preedit_changed` 的
+  去抖搜索无效；开启 fcitx waylandim 虽能收到按键，但 phoc 未实现
+  `zwlr_input_method` 的 input popup surface，候选窗不显示，所以最终没有
+  启用 waylandim（fcitx 仍 `--disable wayland,waylandim`，squeekboard 单元已
+  取消 mask 恢复原状）。
+- 平板构建机新增安装了 `cmake`、`extra-cmake-modules`（仅构建需要，未加入
+  `packages/gnome.txt` 运行时清单）。
+
+### 10.4 上机产物与校验
+
+- phoc：`/usr/lib/wisdom/phoc/phoc` = 0004 编译版（含 0001–0004）；
+  phosh：`/usr/lib/phosh/phosh` = 含 0003 + 0004；wvkbd：
+  `/usr/local/bin/wvkbd-mobintl` = 含 `--margin-bottom`；fcitx5-gtk：
+  `/usr/lib/gtk-3.0/3.0.0/immodules/im-fcitx5.so` = layer-shell 候选窗版
+  （原件备份在 `/root/im-fcitx5.so.bak-20261231`）。
+- 进入「显示全部应用」后验证：触摸滑动、笔滑动翻页正常；底部留白 48 px 时
+  mousepad 键盘上滑进入概览正常；Phosh 搜索拼音+候选+提交正常。

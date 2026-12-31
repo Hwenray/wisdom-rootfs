@@ -22,7 +22,8 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
 - `files/` — files installed in the rootfs (`etc/...` mirrors `/`), plus the
   wrappers in `usr/local/bin` (`krita`, `bili` for yt-dlp+mpv hardware
   playback with the Firefox login cookies for 1080p, `wisdom-zram-up` for the
-  zstandard zram swap, `wisdom-osk` to toggle the wvkbd on-screen keyboard),
+  zstandard zram swap, `wisdom-osk` to toggle the wvkbd on-screen keyboard,
+  `wisdom-osk-daemon` to show/hide it when fcitx input contexts focus),
   the fcitx5 pinyin profile (`etc/fcitx5/profile`, installed into alarm's
   home), the IM environment variables (`etc/environment`), the fcitx5/wvkbd
   autostart overrides, the memory sysctl and the masked GNOME background
@@ -40,15 +41,29 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   surfaces without zwp_tablet_manager_v2 (side button as secondary click),
   0002 grab coordinates / touch cancel, 0003 the pen behaves like a finger
   (wl_touch down/motion/up) on those fallback surfaces so GTK/Phosh/Firefox
-  scroll with it.
+  scroll with it, 0004 only drawing apps (Krita, rnote, Xournal++, GIMP,
+  Inkscape, MyPaint, Drawpile) get tablet-v2 events; every other client
+  (including Phosh's app grid, which binds tablet-v2 but only scrolls on
+  touches) uses the 0003 touch fallback.
 - `patches/phosh/` — phosh 0.59.0 patches: 0001 larger home bar touch area,
   0002 taps on the top/bottom bars, 0003 activity close button revealed
-  without a mouse (touch/pen never hover).
+  without a mouse (touch/pen never hover), 0004 sets
+  `FCITX_GTK_LAYER_POPUP=1` so the fcitx5 GTK module draws its candidate
+  window as a layer-shell overlay (the layer-shell app-grid search entry
+  cannot host a GTK xdg_popup; without it the entry lost IM focus half a
+  second after the first pinyin key).
+- `patches/wvkbd/` — wvkbd: `--margin-bottom` and wlr-layer-shell v4 so the
+  keyboard can run on the overlay layer with the bottom home-bar strip free.
+- `patches/fcitx5-gtk/` — fcitx5-gtk 5.1.8: optional layer-shell candidate
+  window enabled by `FCITX_GTK_LAYER_POPUP`.
 - `scripts/build-phoc.sh`, `scripts/build-phosh.sh` — build the patched
   compositor/shell and install them to `/usr/lib/wisdom/phoc` and
   `/usr/lib/phosh/phosh`.
 - `scripts/build-wvkbd.sh` — builds wvkbd (not packaged in ALARM) as
   `/usr/local/bin/wvkbd-mobintl` for `wisdom-osk`.
+- `scripts/build-fcitx5-gtk.sh` — builds the patched GTK3 IM module
+  `/usr/lib/gtk-3.0/3.0.0/immodules/im-fcitx5.so` (needs cmake,
+  extra-cmake-modules, gtk3, gtk-layer-shell on the build host).
 - `docs/PHOSH.md` — what Phosh needs and the bugs worked around.
 - `docs/KDE.md` — KDE Plasma image notes.
 - `docs/enabled-units.txt`, `docs/dmrc-alarm` — reference snapshots from the
@@ -86,15 +101,21 @@ The tablet's rootfs is **Arch Linux ARM (aarch64)**. From scratch:
    `scripts/build-phosh.sh` (see `docs/PHOSH.md`).
 6. Chinese input on the touch screen: install `fcitx5 fcitx5-chinese-addons
    fcitx5-gtk fcitx5-qt fcitx5-configtool`, then build wvkbd with
-   `scripts/build-wvkbd.sh`. `apply.sh` wires the rest: fcitx5 autostarts
+   `scripts/build-wvkbd.sh` and the patched GTK3 IM module with
+   `scripts/build-fcitx5-gtk.sh`. `apply.sh` wires the rest: fcitx5 autostarts
    with `--disable wayland,waylandim` (the Wayland IM frontend would fight
    squeekboard and bypass the IM modules), the session gets
    `GTK_IM_MODULE=fcitx`, `QT_IM_MODULE=fcitx`,
    `QT_IM_MODULES=fcitx;wayland;ibus`, `XMODIFIERS=@im=fcitx`, and wvkbd
-   starts hidden; the "屏幕键盘" launcher toggles it. wvkbd types through
-   zwp_virtual_keyboard_v1 so the focused app's IM module hands keys to
-   fcitx5; tap a candidate in the fcitx5 popup to commit Chinese text.
-   Verified on the tablet (mousepad: n-i-h-a-o → 你好).
+   starts hidden on the overlay layer with `--margin-bottom 48` (over
+   Phosh's home screen, leaving the home-bar strip for the overview gesture).
+   `wisdom-osk-daemon` watches fcitx5 `InputContext1` FocusIn/FocusOut on the
+   session bus and shows/hides wvkbd, so tapping any text field (including
+   Phosh's app-grid search) pops the keyboard; the "屏幕键盘" launcher still
+   toggles it. wvkbd types through zwp_virtual_keyboard_v1 so the focused
+   app's IM module hands keys to fcitx5; tap a candidate in the fcitx5
+   candidate window to commit Chinese text. Verified on the tablet:
+   mousepad and Phosh app-grid search (n-i-h-a-o → candidates → tap → 你好).
 7. For a serial root shell on `ttyGS0`, run `./apply.sh --usb-shell`
    (creates `/etc/wisdom/usb-root-shell`; delete the file to turn it off).
 
@@ -110,8 +131,15 @@ repository's `docs/P200.md`.
   rnote stays on cairo and is CPU-bound; Xournal++ (GTK3) is the lighter
   pen app. See `docs/PHOSH.md`.
 - With fcitx5 as the IM module, squeekboard never pops
-  up (GTK apps no longer create text-input); wvkbd on the "top" layer is the
-  OSK. A bottom-edge swipe still opens the Phosh overview while wvkbd is up.
+  up (GTK apps no longer create text-input); wvkbd on the "overlay" layer is
+  the OSK (overlay, not top, so it also covers Phosh's top-layer home screen
+  / app grid for the search field). `--margin-bottom 48` leaves the bottom
+  home-bar strip uncovered so a bottom-edge swipe still opens the Phosh
+  overview while wvkbd is up.
+- fcitx5's candidate window for Phosh's own GTK entries is drawn by the
+  patched GTK3 IM module as a layer-shell overlay (`FCITX_GTK_LAYER_POPUP`);
+  for normal app windows it stays an in-client xdg_popup. Other GTK/Qt apps
+  keep the stock behaviour.
 - The rootfs used for bring-up was built by the SM-P205 port's author; the
   `rootfs-*.tar.gz` files locally are 1.2 GB (XFCE) and 2 GB (KDE) and are
   not tracked here.
