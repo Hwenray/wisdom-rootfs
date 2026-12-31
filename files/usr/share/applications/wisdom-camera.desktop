@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=相机 (Wisdom)
+Name[en]=Camera (Wisdom)
+Comment=轻量相机：V4L2 raw Bayer 采集 + 软件去马赛克
+Comment[en]=Lightweight camera: V4L2 raw-Bayer capture with software demosaic
+Exec=/usr/local/bin/wisdom-camera
+Icon=camera-photo
+Terminal=false
+Categories=Graphics;Photography;
+StartupNotify=false
