@@ -1,0 +1,153 @@
+diff --git a/src/cursor.c b/src/cursor.c
+index afe4b3c..c87e87a 100644
+--- a/src/cursor.c
++++ b/src/cursor.c
+@@ -1857,13 +1857,100 @@ phoc_cursor_handle_tool_position (PhocCursor        *self,
+ }
+ 
+ 
++/*
++ * Tablet tools on clients without zwp_tablet_manager_v2 are emulated as a
++ * touch point instead of a pointer: GTK and other touch-first toolkits
++ * (Phosh's app grid and lists, Firefox, ...) scroll on touch drags, while a
++ * mouse-button drag only selects. The pen tip sends wl_touch down/motion/up
++ * with a private touch id; hovering still warps the pointer, so the cursor
++ * keeps following the pen.
++ */
++#define PHOC_TOOL_TOUCH_ID 100
++
++static struct wlr_surface *
++phoc_cursor_tool_touch_surface (PhocCursor *self, double *sx, double *sy)
++{
++  PhocDesktop *desktop = phoc_server_get_desktop (phoc_server_get_default ());
++
++  return phoc_desktop_wlr_surface_at (desktop, self->cursor->x, self->cursor->y,
++                                      sx, sy, NULL);
++}
++
++
++static void
++phoc_cursor_tool_touch_frame (PhocSeat *seat)
++{
++  wlr_seat_touch_notify_frame (seat->seat);
++  wlr_seat_touch_send_frame (seat->seat);
++}
++
++
+ void
+ phoc_cursor_handle_tool_tip (PhocCursor                       *self,
+                              struct wlr_tablet_tool_tip_event *event)
+ {
+-  phoc_cursor_press_button (self, &event->tablet->base,
+-                            event->time_msec, BTN_LEFT, event->state, self->cursor->x,
+-                            self->cursor->y);
++  PhocSeat *seat = self->seat;
++  struct wlr_touch_point *point;
++  double sx = 0, sy = 0;
++  uint32_t serial;
++
++  if (event->state == WLR_TABLET_TOOL_TIP_DOWN) {
++    struct wlr_surface *surface = phoc_cursor_tool_touch_surface (self, &sx, &sy);
++
++    if (!surface || wlr_seat_touch_get_point (seat->seat, PHOC_TOOL_TOUCH_ID))
++      return;
++    if (should_ignore_touch_grab (seat, surface)) {
++      struct wlr_seat_touch_grab *grab = seat->seat->touch_state.grab;
++      seat->seat->touch_state.grab = seat->seat->touch_state.default_grab;
++      serial = wlr_seat_touch_notify_down (seat->seat, surface, event->time_msec,
++                                           PHOC_TOOL_TOUCH_ID, sx, sy);
++      seat->seat->touch_state.grab = grab;
++    } else {
++      serial = wlr_seat_touch_notify_down (seat->seat, surface, event->time_msec,
++                                           PHOC_TOOL_TOUCH_ID, sx, sy);
++    }
++    if (serial)
++      phoc_seat_update_last_touch_serial (seat, serial);
++    phoc_cursor_tool_touch_frame (seat);
++    return;
++  }
++
++  point = wlr_seat_touch_get_point (seat->seat, PHOC_TOOL_TOUCH_ID);
++  if (!point)
++    return;
++  wlr_seat_touch_notify_up (seat->seat, event->time_msec, PHOC_TOOL_TOUCH_ID);
++  phoc_cursor_tool_touch_frame (seat);
++}
++
++
++void
++phoc_cursor_handle_tool_touch_motion (PhocCursor *self, uint32_t time_msec)
++{
++  PhocSeat *seat = self->seat;
++  struct wlr_touch_point *point;
++  struct wlr_surface *surface;
++  double sx = 0, sy = 0;
++
++  point = wlr_seat_touch_get_point (seat->seat, PHOC_TOOL_TOUCH_ID);
++  if (!point || !point->surface)
++    return;
++  surface = phoc_cursor_tool_touch_surface (self, &sx, &sy);
++  if (!surface || surface != point->surface)
++    return;
++  wlr_seat_touch_notify_motion (seat->seat, time_msec, PHOC_TOOL_TOUCH_ID, sx, sy);
++  phoc_cursor_tool_touch_frame (seat);
++}
++
++
++void
++phoc_cursor_handle_tool_touch_cancel (PhocCursor *self, uint32_t time_msec)
++{
++  PhocSeat *seat = self->seat;
++
++  if (!wlr_seat_touch_get_point (seat->seat, PHOC_TOOL_TOUCH_ID))
++    return;
++  wlr_seat_touch_notify_up (seat->seat, time_msec, PHOC_TOOL_TOUCH_ID);
++  phoc_cursor_tool_touch_frame (seat);
+ }
+ 
+ 
+diff --git a/src/cursor.h b/src/cursor.h
+index ff5220d..ab85335 100644
+--- a/src/cursor.h
++++ b/src/cursor.h
+@@ -113,6 +113,10 @@ void        phoc_cursor_handle_tool_axis (PhocCursor
+                                           struct wlr_tablet_tool_axis_event              *event);
+ void        phoc_cursor_handle_tool_tip (PhocCursor                                      *self,
+                                          struct wlr_tablet_tool_tip_event                *event);
++void        phoc_cursor_handle_tool_touch_motion (PhocCursor                              *self,
++                                                  uint32_t                                 time_msec);
++void        phoc_cursor_handle_tool_touch_cancel (PhocCursor                              *self,
++                                                  uint32_t                                 time_msec);
+ void        phoc_cursor_handle_tool_position (PhocCursor                                 *self,
+                                                struct wlr_tablet                          *tablet,
+                                                double                                      x,
+diff --git a/src/seat.c b/src/seat.c
+index 6776d10..e937c11 100644
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -372,11 +372,15 @@ handle_tool_axis (struct wl_listener *listener, void *data)
+                                                 event->x, event->y, event->dx, event->dy,
+                                                 event->time_msec);
+ 
+-  /* Fallback to pointer semantics for clients that don't implement tablet v2 */
++  /* Fallback for clients that don't implement tablet v2: warp the pointer
++   * and, while the pen tip is down, drag a touch point instead of a
++   * pointer button (see phoc_cursor_handle_tool_tip). */
+   if (!tablet_v2 &&
+       event->tool->type != WLR_TABLET_TOOL_TYPE_MOUSE &&
+-      (event->updated_axes & (WLR_TABLET_TOOL_AXIS_X | WLR_TABLET_TOOL_AXIS_Y)))
++      (event->updated_axes & (WLR_TABLET_TOOL_AXIS_X | WLR_TABLET_TOOL_AXIS_Y))) {
+     phoc_cursor_handle_tool_axis (cursor, event);
++    phoc_cursor_handle_tool_touch_motion (cursor, event->time_msec);
++  }
+ 
+   if (event->updated_axes & WLR_TABLET_TOOL_AXIS_PRESSURE)
+     wlr_tablet_v2_tablet_tool_notify_pressure (tool->tablet_v2_tool, event->pressure);
+@@ -511,6 +515,7 @@ handle_tool_proximity (struct wl_listener *listener, void *data)
+   if (event->state == WLR_TABLET_TOOL_PROXIMITY_OUT) {
+     PhocTabletTool *tool = wlr_tool->data;
+ 
++    phoc_cursor_handle_tool_touch_cancel (cursor, event->time_msec);
+     wlr_tablet_v2_tablet_tool_notify_proximity_out (tool->tablet_v2_tool);
+ 
+     /* Clear cursor image if there's no pointing device. */

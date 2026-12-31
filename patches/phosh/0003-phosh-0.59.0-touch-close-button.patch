@@ -1,0 +1,39 @@
+diff --git a/src/activity.c b/src/activity.c
+index 7cc4055..f6f4f1f 100644
+--- a/src/activity.c
++++ b/src/activity.c
+@@ -514,16 +514,20 @@ set_hovering (PhoshActivity *self,
+   if (!phosh_activity_get_has_thumbnail (self))
+     return;
+ 
++  /* Touch and pen input never generate enter/motion events, so the
++   * hover-only close button was only reachable with a mouse. Keep it
++   * revealed on every card that has a thumbnail; touch users can then tap
++   * it to close the window (a full upward swipe still works too). */
++  hovering = TRUE;
++
+   if (hovering == priv->hovering)
+     return;
+ 
+   priv->hovering = hovering;
+ 
+   /* Revealer won't animate if not mapped, show it preemptively */
+-  if (hovering)
+-    gtk_widget_set_visible (priv->revealer_close, TRUE);
+-
+-  gtk_revealer_set_reveal_child (GTK_REVEALER (priv->revealer_close), hovering);
++  gtk_widget_set_visible (priv->revealer_close, TRUE);
++  gtk_revealer_set_reveal_child (GTK_REVEALER (priv->revealer_close), TRUE);
+ }
+ 
+ 
+@@ -843,6 +847,9 @@ phosh_activity_set_thumbnail (PhoshActivity *self, PhoshThumbnail *thumbnail)
+ 
+   if (has_thumbnail != !!priv->thumbnail)
+     g_object_notify_by_pspec (G_OBJECT (self), props[PROP_HAS_THUMBNAIL]);
++
++  /* Reveal the close button as soon as there is a thumbnail to show. */
++  set_hovering (self, TRUE);
+ }
+ 
+ void

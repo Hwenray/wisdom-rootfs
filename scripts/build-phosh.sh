@@ -15,6 +15,12 @@
 # bottom-bar long press for the OSK and limiting top-bar dismissal to the
 # bottom 32 px strip.
 #
+# 0003 keeps the activity close button revealed for every card with a
+# thumbnail. Phosh only revealed it on pointer hover, which touch and pen
+# input never generate, so without a mouse the button was unreachable;
+# tapping the X on the card now closes the window (a full upward swipe on the
+# centred card still works as well).
+#
 # Needs: git, meson, ninja, gcc, pkg-config, glib2-devel, gtk3-devel,
 # wayland-protocols, libgirepository/docs deps of phosh. Run as root on the
 # tablet.
@@ -45,6 +51,11 @@ if [ ! -f "$s/.wisdom-patched-0002" ]; then
 	patch -d "$s" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/phosh/0002-phosh-0.59.0-touch-bar-taps.patch"
 	: > "$s/.wisdom-patched-0002"
+fi
+if [ ! -f "$s/.wisdom-patched-0003" ]; then
+	patch -d "$s" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/phosh/0003-phosh-0.59.0-touch-close-button.patch"
+	: > "$s/.wisdom-patched-0003"
 fi
 
 if [ ! -f "$b/build.ninja" ]; then
