@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Toggle the on-screen keyboard (wvkbd) used together with fcitx5 pinyin.
+# Control the on-screen keyboard (wvkbd) used together with fcitx5 pinyin.
 #
 # Why not squeekboard: squeekboard only talks text-input-v3 and commits whole
 # strings, so fcitx5 never sees the keys. wvkbd instead emits real key events
@@ -14,12 +14,16 @@
 # app-grid search field. --margin-bottom leaves the bottom strip free for
 # Phosh's home bar, so a bottom-edge swipe still opens the overview.
 #
-# usage: wisdom-osk [toggle|--autostart|--show|--hide]
+# The keyboard process only exists while it is visible: its Hide key exits
+# wvkbd, and wisdom-osk-daemon starts a fresh instance on the next text focus
+# or Reset. That keeps "is wvkbd running?" a reliable visibility check.
+#
+# usage: wisdom-osk [toggle|--show|--hide|--autostart]
 set -u
 BIN=/usr/local/bin/wvkbd-mobintl
 MARGIN=48
 case "${1:-toggle}" in
-	--autostart) mode=hidden ;;
+	--autostart) exit 0 ;;
 	--show) mode=show ;;
 	--hide) mode=hide ;;
 	*) mode=toggle ;;
@@ -33,22 +37,12 @@ fi
 pids=$(pgrep -x wvkbd-mobintl 2>/dev/null || true)
 if [ -n "$pids" ]; then
 	case "$mode" in
-		hidden) exit 0 ;;
-		hide) kill -USR1 $pids ;;
 		show) kill -USR2 $pids ;;
-		toggle) kill -RTMIN $pids ;;
+		hide|toggle) kill -TERM $pids ;;
 	esac
 	exit 0
 fi
 
-case "$mode" in
-	hide) exit 0 ;;
-	hidden)
-		"$BIN" --hidden --no-popup --wayland-layer overlay --non-exclusive \
-			-L 300 -H 340 --margin-bottom "$MARGIN" >/dev/null 2>&1 &
-		;;
-	*)
-		"$BIN" --no-popup --wayland-layer overlay --non-exclusive \
-			-L 300 -H 340 --margin-bottom "$MARGIN" >/dev/null 2>&1 &
-		;;
-esac
+[ "$mode" = hide ] && exit 0
+"$BIN" --no-popup --wayland-layer overlay --non-exclusive \
+	-L 300 -H 340 --margin-bottom "$MARGIN" >/dev/null 2>&1 &

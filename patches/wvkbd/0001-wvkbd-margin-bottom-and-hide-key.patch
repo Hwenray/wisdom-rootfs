@@ -1,0 +1,124 @@
+diff --git a/keyboard.h b/keyboard.h
+index f1cf4c0..244c7dd 100644
+--- a/keyboard.h
++++ b/keyboard.h
+@@ -22,6 +22,7 @@ enum key_type {
+ 	Layout,  // Layout switch to a specific layout
+ 	BackLayer, // Layout switch to the layout that was previously active
+ 	NextLayer, // Layout switch to the next layout in the layers sequence
++	Hide,      // Dismiss (hide) the on-screen keyboard
+ 	Compose,   // Compose modifier key, switches to a specific associated layout
+ 	           // upon next keypress
+ 	EndRow,    // Incidates the end of a key row
+diff --git a/layout.mobintl.h b/layout.mobintl.h
+index d42c19f..ef2b8b2 100644
+--- a/layout.mobintl.h
++++ b/layout.mobintl.h
+@@ -234,7 +234,7 @@ static struct key keys_full[] = {
+   {"", "", 0.0, EndRow},
+ 
+   {"⌨͕", "⌨͔", 1.5, NextLayer, .scheme = 1},
+-  {"Cmp", "Cmp", 1.0, Compose, .scheme = 1},
++  {"Hide", "Hide", 1.0, Hide, .scheme = 1},
+   {",", "'", 1.0, Code, KEY_COMMA, &layouts[ComposeMath]},
+   {"", "Tab", 4.0, Code, KEY_SPACE},
+   {".", "?", 1.0, Code, KEY_DOT, &layouts[ComposePunctuation]},
+@@ -308,7 +308,7 @@ static struct key keys_full_wide[] = {
+   {"", "", 0.0, EndRow},
+ 
+   {"⌨͕", "⌨͔", 1.5, NextLayer, .scheme = 1},
+-  {"Cmp", "Cmp", 1.0, Compose, .scheme = 1},
++  {"Hide", "Hide", 1.0, Hide, .scheme = 1},
+   {",", "'", 1.0, Code, KEY_COMMA, &layouts[ComposeMath]},
+   {"", "Tab", 4.0, Code, KEY_SPACE},
+   {".", "?", 1.0, Code, KEY_DOT, &layouts[ComposePunctuation]},
+@@ -1150,7 +1150,7 @@ static struct key keys_landscape[] = {
+   {"", "", 0.0, EndRow},
+ 
+   {"⌨͕", "⌨͔", 1.0, NextLayer, .scheme = 1},
+-  {"Cmp", "Cmp", 1.0, Compose, .scheme = 1},
++  {"Hide", "Hide", 1.0, Hide, .scheme = 1},
+   {"Ctr", "Ctr", 1.0, Mod, Ctrl, .scheme = 1},
+   {",", "'", 1.0, Code, KEY_COMMA, &layouts[ComposeMath]},
+   {"", "Tab", 5.0, Code, KEY_SPACE},
+diff --git a/main.c b/main.c
+index 221fecc..603a579 100644
+--- a/main.c
++++ b/main.c
+@@ -80,6 +80,7 @@ static enum { DOCK_FULL = 0, DOCK_LEFT = 1, DOCK_RIGHT = 2 } dock_mode = DOCK_FU
+ static uint8_t bg_alpha = 0;
+ static bool bg_alpha_defined = false;
+ static int corner_radius = -1;
++static int margin_bottom = 0;
+ 
+ 
+ 
+@@ -270,6 +271,13 @@ wl_touch_down(void *data, struct wl_touch *wl_touch, uint32_t serial,
+ 
+     next_key = kbd_get_key(&keyboard, touch_x, touch_y);
+     if (next_key) {
++        if (next_key->type == Hide) {
++            keyboard.last_press = NULL;
++            keyboard.last_swipe = NULL;
++            hide();
++            wl_display_flush(display);
++            exit(0);
++        }
+         kbd_press_key(&keyboard, next_key, time);
+     } else if (keyboard.compose) {
+         keyboard.compose = 0;
+@@ -382,6 +390,12 @@ wl_pointer_button(void *data, struct wl_pointer *wl_pointer, uint32_t serial,
+     if (cur_press && cur_x >= 0 && cur_y >= 0) {
+         next_key = kbd_get_key(&keyboard, cur_x, cur_y);
+         if (next_key) {
++            if (next_key->type == Hide) {
++                keyboard.last_swipe = NULL;
++                hide();
++                wl_display_flush(display);
++                exit(0);
++            }
+             kbd_press_key(&keyboard, next_key, time);
+         } else if (keyboard.compose) {
+             keyboard.compose = 0;
+@@ -458,8 +472,9 @@ handle_global(void *data, struct wl_registry *registry, uint32_t name,
+         seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
+         wl_seat_add_listener(seat, &seat_listener, NULL);
+     } else if (strcmp(interface, zwlr_layer_shell_v1_interface.name) == 0) {
+-        layer_shell =
+-            wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface, 1);
++        layer_shell = wl_registry_bind(registry, name,
++                                       &zwlr_layer_shell_v1_interface,
++                                       version < 4 ? version : 4);
+     } else if (strcmp(interface, xdg_wm_base_interface.name) == 0) {
+         wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
+         xdg_wm_base_add_listener(wm_base, &xdg_wm_base_listener, NULL);
+@@ -722,6 +737,7 @@ usage(char *argv0)
+     fprintf(stderr, "  --dock [left|right|full] - Dock keyboard to left or right edge\n");
+     fprintf(stderr, "  --ratio [0.3-1.0]        - Screen width ratio for docked keyboard\n");
+     fprintf(stderr, "  --width [pixels]         - Custom fixed width in pixels\n");
++    fprintf(stderr, "  --margin-bottom [pixels] - Leave a gap below the keyboard (home bar)\n");
+     fprintf(stderr, "  --corner-radius [pixels] - Corner radius of keyboard window\n");
+     fprintf(stderr, "  --bg-alpha [0-255]       - Independent opacity for keyboard baseplate\n");
+     fprintf(stderr, "  --double-space-period    - Double tap space to insert period and space\n");
+@@ -836,6 +852,8 @@ show()
+     }
+     zwlr_layer_surface_v1_set_size(layer_surface, req_w, height);
+     zwlr_layer_surface_v1_set_anchor(layer_surface, anchor);
++    if (margin_bottom > 0)
++        zwlr_layer_surface_v1_set_margin(layer_surface, 0, 0, margin_bottom, 0);
+     if (keyboard.exclusive) {
+         zwlr_layer_surface_v1_set_exclusive_zone(layer_surface, height);
+     }
+@@ -1115,6 +1133,12 @@ main(int argc, char **argv)
+         } else if ((!strcmp(argv[i], "-auto")) ||
+                    (!strcmp(argv[i], "--auto"))) {
+             im_auto = true;
++        } else if (!strcmp(argv[i], "--margin-bottom")) {
++            if (i >= argc - 1) {
++                usage(argv[0]);
++                exit(1);
++            }
++            margin_bottom = atoi(argv[++i]);
+         } else if ((!strcmp(argv[i], "-wayland-layer")) ||
+                    (!strcmp(argv[i], "--wayland-layer"))) {
+             if (i >= argc - 1) {

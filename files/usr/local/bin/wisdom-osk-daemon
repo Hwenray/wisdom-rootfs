@@ -9,8 +9,13 @@
 # (Phosh runs as a layer-shell client with the same environment) would get
 # no keyboard at all. fcitx5, however, exports one
 # org.fcitx.Fcitx.InputContext1 object per client and the client calls
-# FocusIn() / FocusOut() / DestroyIC() on it whenever a text field gains or
-# loses focus. Watch those calls on the session bus and drive wisdom-osk.
+# FocusIn() / FocusOut() / Reset() / DestroyIC() on it whenever a text field
+# gains or loses focus or is clicked again. Watch those calls on the session
+# bus and drive wisdom-osk.
+#
+# wvkbd only runs while visible: its Hide key exits the process, so
+# "pgrep wvkbd-mobintl" tells us whether the keyboard is up. Tapping the
+# already-focused field (Reset) brings back a keyboard hidden with Hide.
 import os
 import select
 import subprocess
@@ -22,6 +27,7 @@ IFACE = "org.fcitx.Fcitx.InputContext1"
 RULES = [
     "type='method_call',interface='%s',member='FocusIn'" % IFACE,
     "type='method_call',interface='%s',member='FocusOut'" % IFACE,
+    "type='method_call',interface='%s',member='Reset'" % IFACE,
     "type='method_call',interface='%s',member='DestroyIC'" % IFACE,
 ]
 HIDE_DELAY = 0.25
@@ -33,6 +39,16 @@ def osk(*args):
                        stderr=subprocess.DEVNULL, timeout=3)
     except Exception:
         pass
+
+
+def keyboard_running():
+    try:
+        return subprocess.run(["pgrep", "-x", "wvkbd-mobintl"],
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL,
+                              timeout=2).returncode == 0
+    except Exception:
+        return False
 
 
 def start_monitor():
@@ -54,8 +70,6 @@ def path_of(line):
 
 
 def main():
-    # Make sure the keyboard exists (started hidden) before watching.
-    osk("--autostart")
     active = set()
     hide_at = None
     proc = None
@@ -81,6 +95,16 @@ def main():
                     active.add(p)
                 hide_at = None
                 osk("--show")
+            elif "member=Reset" in line:
+                # Tapping an already-focused text field sends Reset, not
+                # FocusIn. Bring back a keyboard dismissed with its Hide key
+                # (the Hide key exits wvkbd, so it is not running now).
+                p = path_of(line)
+                if p:
+                    active.add(p)
+                if not keyboard_running():
+                    hide_at = None
+                    osk("--show")
             elif "member=FocusOut" in line or "member=DestroyIC" in line:
                 p = path_of(line)
                 if p:
