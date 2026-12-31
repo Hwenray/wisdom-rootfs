@@ -1,0 +1,115 @@
+diff --git a/keyboard.c b/keyboard.c
+index 77aefc0..62c37b1 100644
+--- a/keyboard.c
++++ b/keyboard.c
+@@ -754,6 +754,23 @@ kbd_draw_layout(struct kbd *kb)
+         }
+         next_key++;
+     }
++
++    // Android-style home indicator in the bottom strip. The strip is part of
++    // the surface (so the keyboard background reaches the screen edge) but
++    // not of its input region, so a bottom-edge swipe still reaches Phosh's
++    // home bar. Same size/place as Phosh's pill (145x4 logical px, centre
++    // 15 px above the bottom edge) so it does not jump when the keyboard
++    // shows or hides.
++    if (kb->pad_bottom >= 8) {
++        uint32_t pw = 145;
++        uint32_t ph = 4;
++        if (pw > kb->w - 40)
++            pw = kb->w - 40;
++        uint32_t px = (kb->w - pw) / 2;
++        uint32_t py = kb->h - 17;
++        drw_fill_rectangle(kb->surf, kb->schemes[0].text, px, py, pw, ph,
++                           (int)ph / 2);
++    }
+ }
+ 
+ void
+@@ -773,7 +790,7 @@ kbd_resize(struct kbd *kb, struct layout *layouts, uint8_t layoutcount)
+                 fprintf(stderr, "Initialising unnamed layout %d, keymap %s\n",
+                         i, layouts[i].keymap_name);
+         }
+-        kbd_init_layout(&layouts[i], kb->w, kb->h);
++        kbd_init_layout(&layouts[i], kb->w, kb->h - kb->pad_bottom);
+     }
+     kbd_draw_layout(kb);
+ }
+diff --git a/keyboard.h b/keyboard.h
+index 244c7dd..ef12cf0 100644
+--- a/keyboard.h
++++ b/keyboard.h
+@@ -105,6 +105,8 @@ struct kbd {
+ 	bool print;
+ 	bool print_intersect;
+ 	uint32_t w, h;
++	uint32_t pad_bottom; // bottom strip of the surface: painted bg + home
++	                     // pill, excluded from the input region
+ 	int corner_radius;
+ 	double scale;
+ 	double preferred_scale, preferred_fractional_scale;
+diff --git a/main.c b/main.c
+index 9c5d544..5cf90c3 100644
+--- a/main.c
++++ b/main.c
+@@ -36,6 +36,7 @@ static struct wl_seat *seat;
+ static struct wl_pointer *pointer;
+ static struct wl_touch *touch;
+ static struct wl_region *empty_region;
++static struct wl_region *kbd_input_region;
+ static struct zwlr_layer_shell_v1 *layer_shell;
+ static struct zwlr_layer_surface_v1 *layer_surface;
+ static struct xdg_wm_base *wm_base;
+@@ -701,7 +702,12 @@ redimension_keyboard()
+     } else {
+         keyboard.w = available_width;
+     }
+-    keyboard.h = height;
++    // margin_bottom is the home-bar strip inside the bottom of the keyboard
++    // surface: background is painted there and the home indicator is drawn,
++    // but it is outside the input region so bottom-edge swipes still go to
++    // Phosh's home bar.
++    keyboard.pad_bottom = margin_bottom > 0 ? (uint32_t)margin_bottom : 0;
++    keyboard.h = height + keyboard.pad_bottom;
+     keyboard.layout = &keyboard.layouts[layer];
+     keyboard.layer_index = 0;
+     keyboard.prevlayout = keyboard.layout;
+@@ -838,7 +844,7 @@ usage(char *argv0)
+     fprintf(stderr, "  --dock [left|right|full] - Dock keyboard to left or right edge\n");
+     fprintf(stderr, "  --ratio [0.3-1.0]        - Screen width ratio for docked keyboard\n");
+     fprintf(stderr, "  --width [pixels]         - Custom fixed width in pixels\n");
+-    fprintf(stderr, "  --margin-bottom [pixels] - Leave a gap below the keyboard (home bar)\n");
++    fprintf(stderr, "  --margin-bottom [pixels] - Bottom home-bar strip inside the keyboard: painted background + home pill, excluded from input\n");
+     fprintf(stderr, "  --corner-radius [pixels] - Corner radius of keyboard window\n");
+     fprintf(stderr, "  --bg-alpha [0-255]       - Independent opacity for keyboard baseplate\n");
+     fprintf(stderr, "  --double-space-period    - Double tap space to insert period and space\n");
+@@ -953,12 +959,25 @@ show()
+         anchor |= ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+         req_w = 0;
+     }
+-    zwlr_layer_surface_v1_set_size(layer_surface, req_w, height);
++    zwlr_layer_surface_v1_set_size(layer_surface, req_w, keyboard.h);
+     zwlr_layer_surface_v1_set_anchor(layer_surface, anchor);
+-    if (margin_bottom > 0)
+-        zwlr_layer_surface_v1_set_margin(layer_surface, 0, 0, margin_bottom, 0);
+     if (keyboard.exclusive) {
+-        zwlr_layer_surface_v1_set_exclusive_zone(layer_surface, height);
++        zwlr_layer_surface_v1_set_exclusive_zone(layer_surface, keyboard.h);
++    } else {
++        // Ignore other surfaces' exclusive zones (Phosh's 30 px home bar):
++        // the keyboard reaches the bottom edge and draws its own home
++        // indicator instead of leaving a gap of wallpaper below the keys.
++        zwlr_layer_surface_v1_set_exclusive_zone(layer_surface, -1);
++    }
++    // Touches in the bottom strip pass through to Phosh's home bar so the
++    // bottom-edge swipe for the overview keeps working.
++    if (keyboard.pad_bottom > 0) {
++        if (kbd_input_region)
++            wl_region_destroy(kbd_input_region);
++        kbd_input_region = wl_compositor_create_region(compositor);
++        wl_region_add(kbd_input_region, 0, 0, (int32_t)keyboard.w,
++                      (int32_t)height);
++        wl_surface_set_input_region(draw_surf.surf, kbd_input_region);
+     }
+     zwlr_layer_surface_v1_set_keyboard_interactivity(layer_surface, false);
+     zwlr_layer_surface_v1_add_listener(layer_surface, &layer_surface_listener,

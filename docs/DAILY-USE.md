@@ -824,8 +824,8 @@ about:support 原始数据，测试用 profile 与日志已清理。
     `DEFAULT_FONT` `Sans 14`→`Sans 18`（暗色主题沿用原配色：字符键亮灰、
     功能键深灰）。
   - 高度由 `wisdom-osk` 传：竖屏 `-H 400`（4×100 px）、横屏 `-L 320`
-    （4×80 px），仍 `--margin-bottom 48` 给 Phosh home bar 留位；按 1.5x
-    输出缩放实际占竖屏底部 600 px（1200×1920 的 y≈1200–1800）。
+    （4×80 px）；`--margin-bottom 48` 的含义在 0003 改为键盘窗口底部的
+    home-bar 条带（见 §18.4）。
 - **`?123` 页**（`keys_special`）：行 1 数字 `1`–`0`；行 2
   `- / : ; ( ) ¥ & @ "`；行 3 `#+= * ' ! ? ， 。 ⌫`；行 4 `ABC`、`中/英`、
   `,`、空格、`.`、`Hide`、`⏎`。
@@ -913,3 +913,44 @@ about:support 原始数据，测试用 profile 与日志已清理。
 - 安装产物：`/usr/local/bin/wvkbd-mobintl`、`/usr/local/bin/wisdom-osk`、
   `~/.config/fcitx5/conf/classicui.conf`、`/etc/environment` 追加
   `FCITX_GTK_LAYER_POPUP=1`、`im-fcitx5.so`。
+
+### 18.4 键盘底部空白修复：贴底 + home indicator（2027-01-01 02:20）
+
+- 反馈“键盘底部会有空出来的”：实测 1200×1920 竖屏下键盘表面只到物理
+  y=1804，下面 **116 px（≈77 逻辑 px）** 是壁纸/应用画面：其中 48 逻辑 px
+  是 `--margin-bottom 48`，另外约 30 逻辑 px 是 Phoc 把非独占 layer 表面
+  抬到 Phosh home bar 的 exclusive zone（`PHOSH_HOME_BAR_HEIGHT=30`）之上
+  （`exclusive_zone` 默认 0 表示避让）。候选条也因此被同样抬高，之前只是
+  恰好贴着键盘顶。
+- `patches/wvkbd/0003-wvkbd-full-bleed-bottom-bar.patch`：
+  - `--margin-bottom` 不再用 layer-shell margin 留缝，而是键盘表面本身多出
+    底部条带（`keyboard.h = 键盘高 + margin_bottom`，`struct kbd` 新增
+    `pad_bottom`）；按键仍按 `h - pad_bottom` 排 4 行，`kbd_draw_layout`
+    的背景铺满整个表面直到屏幕底边。
+  - 非独占时 `zwlr_layer_surface_v1_set_exclusive_zone(-1)`（Phoc 的
+    `arrange_layer` 对 -1 用 full_area），表面可以真正贴到屏幕底边。
+  - 输入区域用 `wl_surface_set_input_region` 只覆盖按键区
+    （`0,0,w,height`），底部条带对触摸透明：从底边上划仍会落到下面
+    Phosh home bar 表面，上划进概览的手势不受影响。
+  - 在底部条带里画了和 Phosh 一样的白色圆角 home 指示条（145×4 逻辑 px、
+    圆角 2、中心距底边 15 px，实测物理 x 492–706 / y 1894–1900，与 Phosh
+    自己的指示条一致），键盘弹出/收起时指示条位置不跳。
+- `patches/fcitx5-gtk/0003-fcitx5-gtk-ignore-exclusive-zones.patch`：候选窗
+  `gtk_layer_set_exclusive_zone(-1)`，不再被 home bar exclusive zone 抬
+  30 逻辑 px，底锚候选条正好落在键盘顶（物理 y 1248）。
+- `scripts/build-wvkbd.sh` / `scripts/build-fcitx5-gtk.sh` 在 0002 之后套用
+  各自 0003（判重标记 `pad_bottom` / `gtk_layer_set_exclusive_zone`）。
+- 上机实测（2027-01-01 02:19–02:23，竖屏，重启 LightDM 加载新 im 模块）：
+  - 键盘背景从物理 y=1248 连续到 1919（无壁纸缝）；四行按键带
+    1252–1393 / 1402–1543 / 1552–1693 / 1702–1843，底部条带 1844–1920；
+    白色指示条 x 492–706、y 1894–1900，居中 (599) 与 Phosh 原指示条重合。
+  - Phosh 搜索框打 `nihao`：候选条背景 y 1180–1247、键盘顶 y 1248，两者
+    紧贴无空隙也无遮挡；点击候选条第 1 项仍正常上屏。
+  - mousepad 里打 `ma` → 候选条 `1. 吗 2. ma 3. 马 4. 🐎 5. 🐴 6. 嘛
+    7. 妈`，点第 1 候选上屏“吗”。
+  - 键盘弹出时从底部白条处上划（`xtouch swipe 40 600 1320 600 400`）→
+    Phosh 概览打开并显示 mousepad 卡片及关闭按钮；点卡片回到 mousepad，
+    键盘自动重新弹出。
+  - 产物 md5：`/usr/local/bin/wvkbd-mobintl`
+    `94c29e3b4c5eb03363c8da17593e2566`、`im-fcitx5.so`
+    `300b5de8a92e3cf04159ed603028d21b`。

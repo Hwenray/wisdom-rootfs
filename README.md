@@ -57,12 +57,18 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   the keyboard can run on the overlay layer with the bottom home-bar strip
   free, plus a Hide key; 0002 the Android-style IME layout (4 big rows:
   qwerty, `?123`/`#+=` symbol pages, `中/英` Ctrl+Space toggle, one-shot
-  Shift with double-tap Caps Lock, hold-backspace repeat, `Hide`/`⏎`), and
-  the `WISDOM_OSK_STATE` file that tells fcitx5-gtk the keyboard is visible.
+  Shift with double-tap Caps Lock, hold-backspace repeat, `Hide`/`⏎`), the
+  `WISDOM_OSK_STATE` file that tells fcitx5-gtk the keyboard is visible;
+  0003 `--margin-bottom` becomes a bottom strip inside the keyboard surface
+  (background + home indicator, input-transparent so the bottom-edge swipe
+  still opens the overview) and the surface ignores Phosh's home-bar
+  exclusive zone so the keyboard reaches the screen bottom.
 - `patches/fcitx5-gtk/` — fcitx5-gtk 5.1.8: 0001 optional layer-shell
   candidate window enabled by `FCITX_GTK_LAYER_POPUP`; 0002 Android-style
   full-width candidate strip attached to the top of the on-screen keyboard
-  while the wvkbd state file exists (cursor-following otherwise).
+  while the wvkbd state file exists (cursor-following otherwise); 0003
+  ignore other surfaces' exclusive zones so the strip sits exactly on the
+  keyboard top.
 - `scripts/build-phoc.sh`, `scripts/build-phosh.sh` — build the patched
   compositor/shell and install them to `/usr/lib/wisdom/phoc` and
   `/usr/lib/phosh/phosh`.

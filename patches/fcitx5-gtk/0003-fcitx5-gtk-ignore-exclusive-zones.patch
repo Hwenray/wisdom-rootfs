@@ -1,0 +1,15 @@
+diff --git a/gtk3/gtk3inputwindow.cpp b/gtk3/gtk3inputwindow.cpp
+index ade78c4..3fde4d8 100644
+--- a/gtk3/gtk3inputwindow.cpp
++++ b/gtk3/gtk3inputwindow.cpp
+@@ -189,6 +189,10 @@ void Gtk3InputWindow::init() {
+         gtk_layer_init_for_window(GTK_WINDOW(window));
+         gtk_layer_set_namespace(GTK_WINDOW(window), "fcitx-candidate");
+         gtk_layer_set_layer(GTK_WINDOW(window), GTK_LAYER_SHELL_LAYER_OVERLAY);
++        // Margins are computed in absolute monitor coordinates. Ignore other
++        // surfaces' exclusive zones (Phosh's 30 px home bar); otherwise a
++        // bottom-anchored candidate strip is lifted off the keyboard top.
++        gtk_layer_set_exclusive_zone(GTK_WINDOW(window), -1);
+         gtk_layer_set_keyboard_mode(GTK_WINDOW(window),
+                                     GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+         gtk_layer_set_anchor(GTK_WINDOW(window), GTK_LAYER_SHELL_EDGE_TOP, TRUE);

@@ -49,6 +49,15 @@ if ! grep -q key_is_backspace "$src/main.c"; then
 	patch -d "$src" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/wvkbd/0002-wvkbd-android-ime-layout.patch"
 fi
+# 0003: --margin-bottom becomes a bottom strip inside the keyboard surface
+# (background + home indicator pill, excluded from the input region so the
+# bottom-edge swipe still opens the overview); the non-exclusive surface
+# ignores Phosh's home-bar exclusive zone so the keyboard reaches the screen
+# bottom instead of leaving a gap of wallpaper below the keys.
+if ! grep -q pad_bottom "$src/keyboard.h"; then
+	patch -d "$src" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/wvkbd/0003-wvkbd-full-bleed-bottom-bar.patch"
+fi
 cd "$src"
 # scdoc is only needed for the man page; the binary is linked before it.
 make -j"${JOBS:-3}" wvkbd-mobintl 2>&1 | tail -5 || {

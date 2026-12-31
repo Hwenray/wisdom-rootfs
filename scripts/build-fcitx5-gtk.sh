@@ -62,6 +62,13 @@ if ! grep -q readOskState "$src/gtk3/gtk3inputwindow.cpp"; then
 	patch -d "$src" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/fcitx5-gtk/0002-fcitx5-gtk-candidate-strip-above-osk.patch"
 fi
+# 0003: ignore other surfaces' exclusive zones, so the bottom-anchored
+# candidate strip sits exactly on the keyboard top instead of being lifted
+# 30 px off it by Phosh's home-bar exclusive zone.
+if ! grep -q gtk_layer_set_exclusive_zone "$src/gtk3/gtk3inputwindow.cpp"; then
+	patch -d "$src" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/fcitx5-gtk/0003-fcitx5-gtk-ignore-exclusive-zones.patch"
+fi
 cmake -S "$src" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
 	-DCMAKE_INSTALL_PREFIX=/usr \
 	-DENABLE_GTK2_IM_MODULE=OFF -DENABLE_GTK4_IM_MODULE=OFF \
