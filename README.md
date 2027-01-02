@@ -23,7 +23,9 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   wrappers in `usr/local/bin` (`krita`, `bili` for yt-dlp+mpv hardware
   playback with the Firefox login cookies for 1080p, `wisdom-zram-up` for the
   zstandard zram swap, `wisdom-osk` to toggle the wvkbd on-screen keyboard,
-  `wisdom-osk-daemon` to show/hide it when fcitx input contexts focus,
+  `wisdom-bili` (touch-first Bilibili browser: popular / search / history),
+  the `wisdom-terminal.desktop` entry for the touch-scrollable
+  `xfce4-terminal`, `wisdom-osk-daemon` to show/hide it when fcitx input contexts focus,
   `wisdom-profile` for scenario DVFS caps, `wisdom-power-probe` and
   `wisdom-power-idle-log` for safe battery-current sampling),
   the fcitx5 pinyin profile and classicui config (`etc/fcitx5/profile`,
@@ -78,7 +80,9 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   0003 `--margin-bottom` becomes a bottom strip inside the keyboard surface
   (background + home indicator, input-transparent so the bottom-edge swipe
   still opens the overview) and the surface ignores Phosh's home-bar
-  exclusive zone so the keyboard reaches the screen bottom.
+  exclusive zone so the keyboard reaches the screen bottom; 0004 adds a
+  `Term` page (via the `#+=` page) with Esc, Tab, Ctrl, arrows, Delete and
+  shell punctuation for terminal use.
 - `patches/fcitx5-gtk/` — fcitx5-gtk 5.1.8: 0001 optional layer-shell
   candidate window enabled by `FCITX_GTK_LAYER_POPUP`; 0002 Android-style
   full-width candidate strip attached to the top of the on-screen keyboard

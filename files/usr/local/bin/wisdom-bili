@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""wisdom-bili - touch-first Bilibili launcher (popular / search / history).
+
+Replaces the bare link dialog: opens a phone-style list of trending videos,
+search results and recently played items. Tapping a row runs `bili <url>`
+(mpv with the MFC v4l2m2m decoder) and comes back to the list when playback
+ends. The public Bilibili endpoints are used without login; 1080p still needs
+the Firefox session cookies that `bili` already reuses.
+
+usage:
+  wisdom-bili              open the browser window
+  wisdom-bili URL|BV...    play directly (used by bili.desktop %u)
+"""
+
+import concurrent.futures
+import hashlib
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import urllib.parse
+import urllib.request
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, GLib, Gtk, Pango
+
+BILI = "/usr/local/bin/bili"
+_HOME = os.path.expanduser("~")
+HISTORY = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.join(_HOME, ".local", "state"),
+    "bili", "history")
+CACHE = os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.join(_HOME, ".cache"),
+    "wisdom-bili")
+UA = ("Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+HEADERS = {"User-Agent": UA, "Referer": "https://www.bilibili.com/"}
+POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+
+BV_RE = re.compile(r"^(?:BV|bv)([0-9A-Za-z]{10})$")
+URL_RE = re.compile(r"^(https?://|b23\.tv/)")
+
+
+def api(url, timeout=12):
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def clean_title(t):
+    return html.unescape(re.sub(r"<[^>]+>", "", t or "")).strip()
+
+
+def fmt_duration(v):
+    try:
+        if isinstance(v, str) and ":" in v:
+            return v
+        s = int(v or 0)
+        return "%d:%02d" % (s // 60, s % 60)
+    except (TypeError, ValueError):
+        return ""
+
+
+def fmt_views(n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return ""
+    if n >= 100000000:
+        return "%.1f亿" % (n / 100000000.0)
+    if n >= 10000:
+        return "%.1f万" % (n / 10000.0)
+    return str(n)
+
+
+def items_from_popular(data):
+    out = []
+    for it in (data.get("data") or {}).get("list") or []:
+        out.append({
+            "url": "https://www.bilibili.com/video/%s" % it.get("bvid", ""),
+            "title": clean_title(it.get("title")),
+            "owner": (it.get("owner") or {}).get("name", ""),
+            "duration": fmt_duration(it.get("duration")),
+            "views": fmt_views((it.get("stat") or {}).get("view")),
+            "pic": it.get("pic", ""),
+            "key": it.get("bvid") or "",
+        })
+    return out
+
+
+def items_from_search(data):
+    out = []
+    for it in (data.get("data") or {}).get("result") or []:
+        pic = it.get("pic", "") or ""
+        if pic.startswith("//"):
+            pic = "https:" + pic
+        out.append({
+            "url": "https://www.bilibili.com/video/%s" % it.get("bvid", ""),
+            "title": clean_title(it.get("title")),
+            "owner": it.get("author", ""),
+            "duration": fmt_duration(it.get("duration")),
+            "views": fmt_views(it.get("play")),
+            "pic": pic,
+            "key": it.get("bvid") or "",
+        })
+    return out
+
+
+def items_from_history():
+    out, seen = [], set()
+    try:
+        with open(HISTORY, encoding="utf-8") as f:
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if len(p) >= 3 and p[2] and p[2] not in seen:
+                    seen.add(p[2])
+                    out.append({
+                        "url": p[2],
+                        "title": p[1] or p[2],
+                        "owner": "最近播放",
+                        "duration": "",
+                        "views": "",
+                        "pic": "",
+                        "key": "",
+                    })
+    except OSError:
+        pass
+    return out[:30]
+
+
+def normalize_target(text):
+    """Return a playable argument for bili, or None to search."""
+    text = text.strip()
+    if not text:
+        return None
+    m = BV_RE.match(text)
+    if m:
+        return "https://www.bilibili.com/video/BV" + m.group(1)
+    if URL_RE.match(text):
+        return text
+    return None
+
+
+class BiliWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="哔哩哔哩")
+        self.set_default_size(1000, 1400)
+        self.set_icon_name("video-x-generic")
+        self.items = []
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(vbox)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top.set_margin_start(10)
+        top.set_margin_end(10)
+        top.set_margin_top(8)
+        top.set_margin_bottom(6)
+        self.entry = Gtk.SearchEntry()
+        self.entry.set_placeholder_text("搜索视频，或粘贴 BV 号 / 链接")
+        self.entry.set_hexpand(True)
+        self.entry.connect("activate", self.on_entry)
+        self.btn_search = Gtk.Button(label="搜索")
+        self.btn_search.connect("clicked", self.on_search_clicked)
+        top.pack_start(self.entry, True, True, 0)
+        top.pack_start(self.btn_search, False, False, 0)
+        vbox.pack_start(top, False, False, 0)
+
+        tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        tabs.set_margin_start(10)
+        tabs.set_margin_end(10)
+        tabs.set_margin_bottom(6)
+        self.btn_pop = Gtk.Button(label="热门")
+        self.btn_pop.connect("clicked", lambda _b: self.load_popular())
+        self.btn_hist = Gtk.Button(label="最近播放")
+        self.btn_hist.connect("clicked", lambda _b: self.load_history())
+        tabs.pack_start(self.btn_pop, False, False, 0)
+        tabs.pack_start(self.btn_hist, False, False, 0)
+        tabs.pack_start(Gtk.Box(), True, True, 0)
+        vbox.pack_start(tabs, False, False, 0)
+
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.listbox = Gtk.ListBox()
+        self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.listbox.set_can_focus(True)
+        self.listbox.connect("row-activated", self.on_row)
+        sw.add(self.listbox)
+        vbox.pack_start(sw, True, True, 0)
+
+        self.status = Gtk.Label(label="", xalign=0.0)
+        self.status.set_margin_start(12)
+        self.status.set_margin_end(12)
+        self.status.set_margin_top(4)
+        self.status.set_margin_bottom(6)
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        vbox.pack_start(self.status, False, False, 0)
+
+    # ---- data loading (worker threads -> GLib main loop) ----
+    def load_popular(self):
+        self.status.set_text("加载热门…")
+
+        def work():
+            try:
+                data = api("https://api.bilibili.com/x/web-interface/popular"
+                           "?ps=20&pn=1")
+                items = items_from_popular(data)
+                GLib.idle_add(self.set_items, items)
+            except Exception as e:  # noqa: BLE001
+                GLib.idle_add(self.status.set_text, "加载热门失败: %s" % e)
+        threading.Thread(target=work, daemon=True).start()
+
+    def load_search(self, query):
+        self.status.set_text("搜索「%s」…" % query)
+
+        def work():
+            try:
+                url = ("https://api.bilibili.com/x/web-interface/search/type"
+                       "?search_type=video&page=1&keyword=" +
+                       urllib.parse.quote(query))
+                data = api(url)
+                items = items_from_search(data)
+                GLib.idle_add(self.set_items, items)
+            except Exception as e:  # noqa: BLE001
+                GLib.idle_add(self.status.set_text, "搜索失败: %s" % e)
+        threading.Thread(target=work, daemon=True).start()
+
+    def load_history(self):
+        items = items_from_history()
+        self.set_items(items)
+        if not items:
+            self.status.set_text("还没有播放记录")
+
+    def set_items(self, items):
+        for child in self.listbox.get_children():
+            self.listbox.remove(child)
+        self.items = items
+        if not items:
+            self.status.set_text("没有内容")
+            return
+        for it in items:
+            self.listbox.add(self.make_row(it))
+        self.listbox.show_all()
+        self.status.set_text("共 %d 条" % len(items))
+        return False
+
+    # ---- rows ----
+    def make_row(self, item):
+        row = Gtk.ListBoxRow()
+        row.item = item
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        img = Gtk.Image()
+        img.set_size_request(160, 90)
+        box.pack_start(img, False, False, 0)
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        title = Gtk.Label(label=item["title"], xalign=0.0)
+        title.set_line_wrap(True)
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_lines(2)
+        title.set_max_width_chars(42)
+        text.pack_start(title, True, True, 0)
+        bits = [item["owner"], item["duration"]]
+        if item["views"]:
+            bits.append(item["views"] + " 播放")
+        sub = Gtk.Label(label=" · ".join(b for b in bits if b), xalign=0.0)
+        sub.get_style_context().add_class("dim-label")
+        sub.set_ellipsize(Pango.EllipsizeMode.END)
+        text.pack_start(sub, False, False, 0)
+        box.pack_start(text, True, True, 0)
+        row.add(box)
+        if item["pic"]:
+            self.queue_thumb(img, item["pic"], item["key"])
+        return row
+
+    def queue_thumb(self, img, url, key):
+        def work():
+            try:
+                os.makedirs(CACHE, exist_ok=True)
+                name = (key or hashlib.md5(url.encode()).hexdigest()) + ".jpg"
+                path = os.path.join(CACHE, name)
+                if not os.path.exists(path):
+                    req = urllib.request.Request(url, headers=HEADERS)
+                    data = urllib.request.urlopen(req, timeout=10).read()
+                    with open(path + ".part", "wb") as f:
+                        f.write(data)
+                    os.replace(path + ".part", path)
+                GLib.idle_add(self.show_thumb, img, path)
+            except Exception:  # noqa: BLE001
+                pass
+        POOL.submit(work)
+
+    def show_thumb(self, img, path):
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 160, 90, True)
+            img.set_from_pixbuf(pb)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    # ---- actions ----
+    def on_row(self, _lb, row):
+        it = getattr(row, "item", None)
+        if it:
+            self.play(it["url"])
+
+    def on_entry(self, entry):
+        text = entry.get_text().strip()
+        if not text:
+            return
+        target = normalize_target(text)
+        if target:
+            self.play(target)
+        else:
+            self.load_search(text)
+
+    def on_search_clicked(self, _btn):
+        self.on_entry(self.entry)
+
+    def play(self, target):
+        self.hide()
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        try:
+            subprocess.run([BILI, target])
+        except Exception:  # noqa: BLE001
+            pass
+        self.entry.set_text("")
+        self.show_all()
+        self.load_history()
+
+
+def main():
+    if len(sys.argv) > 1:
+        target = normalize_target(sys.argv[1]) or sys.argv[1]
+        sys.exit(subprocess.call([BILI, target]))
+    win = BiliWindow()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    # Do not focus the search entry on open: that would pop the on-screen
+    # keyboard over the list before the user wants to type anything.
+    win.listbox.grab_focus()
+    win.load_popular()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -58,6 +58,12 @@ if ! grep -q pad_bottom "$src/keyboard.h"; then
 	patch -d "$src" -p1 --forward --batch --fuzz=0 \
 		< "$here/../patches/wvkbd/0003-wvkbd-full-bleed-bottom-bar.patch"
 fi
+# 0004: a terminal page ("Term" key on the #+= page) with Esc, Tab, Ctrl,
+# arrows, Delete and shell punctuation (~ \ | / - _ $ ; : = ` < > & * ? [ ] { }).
+if ! grep -q keys_term "$src/layout.mobintl.h"; then
+	patch -d "$src" -p1 --forward --batch --fuzz=0 \
+		< "$here/../patches/wvkbd/0004-wvkbd-terminal-page.patch"
+fi
 cd "$src"
 # scdoc is only needed for the man page; the binary is linked before it.
 make -j"${JOBS:-3}" wvkbd-mobintl 2>&1 | tail -5 || {

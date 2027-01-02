@@ -1167,3 +1167,37 @@ Wi-Fi 的 ~20 mA 是联网必要成本，暂不牺牲连接稳定性去开 aggre
 - 实测：新版 daemon 运行中；`xfce4-terminal` 能从会话启动并全屏显示。
   xfce4-terminal 的触摸上滑滚动与 Hide 冷却行为待用户手指验收。
 
+---
+
+## 24. B站触屏前端 wisdom-bili 与键盘终端页（2027-01-03 00:00）
+
+用户反馈："日常用 bilibili 不会很舒服"、"键盘在终端下缺少很多东西"。
+
+**24.1 `wisdom-bili` 触屏前端**（`files/usr/local/bin/wisdom-bili`）
+- 替换纯输入框弹窗：`bili.desktop` 改为 `Exec=wisdom-bili %u`（带 URL 时直接播），
+  `bili --prompt` 在图形会话中也转给 `wisdom-bili`，无图形环境仍退回 GTK 输入框。
+- 界面：顶部搜索框（搜词走 B站公开搜索接口，粘贴/输入 BV 号或链接直接播）、
+  热门 / 最近播放 两个标签、列表每行 160×90 封面（带 Referer 异步下载并缓存到
+  `~/.cache/wisdom-bili/`）+ 标题（两行截断）+ UP主/时长/播放量；底部状态行。
+- 数据源（平板实测 code 0，无需登录）：热门 `api.bilibili.com/x/web-interface/popular?ps=20&pn=1`；
+  搜索 `api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=...&page=1`
+  （标题中的 `<em class="keyword">` 会清理）。1080P 仍复用 `bili` 的 Firefox cookie。
+- 交互：点行 → 隐藏窗口 → `subprocess.run([bili, url])` 全屏硬解播放 → 播完重新
+  显示列表并刷新「最近播放」；启动时焦点给列表而不是搜索框，**不会自动弹键盘**。
+- 上机实测（23:56–23:57）：热门 20 条、封面全部加载、标题/UP主/时长/播放量正常，
+  底部「共 20 条」，无键盘自动弹出。
+- `bili` 仍保留 `--quality`、`-p`、`--history` 与 URL 命令行用法；`/usr/local/bin/bilibili`
+  别名不变。
+
+**24.2 键盘终端页（wvkbd 0004）**
+- `patches/wvkbd/0004-wvkbd-terminal-page.patch`：新增 `Term` 布局，从 `#+=` 页的
+  `Term` 键进入（替换原 `°` 键），4 行：
+  - 第 1 行：`Esc`、`Tab`、`Ctrl`（latch 修饰键）、`←` `↑` `↓` `→`、`⌦`
+  - 第 2 行：`~` `\` `|` `/` `-` `_` `$` `;` `:` `=`
+  - 第 3 行：`` ` `` `<` `>` `&` `*` `?` `[` `]` `{` `}`
+  - 第 4 行：`ABC`、`?123`、空格、`Hide`、`⏎`
+  - Ctrl 作为修饰键可跨布局锁定，回到 ABC 页按 C/D/Z 可发 Ctrl+C 等。
+- `scripts/build-wvkbd.sh` 自动套用 0004（判重 `keys_term`）；在平板上用
+  `wvkbd.tar.gz` 重新构建并安装到 `/usr/local/bin/wvkbd-mobintl`。重启键盘后新布局生效
+  （Term 页的手感待用户验收）。
+

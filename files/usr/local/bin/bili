@@ -187,6 +187,9 @@ case "$1" in
 		done < "$HISTORY_FILE"
 		exit 0 ;;
 	--prompt)
+		if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] && [ -x /usr/local/bin/wisdom-bili ]; then
+			exec /usr/local/bin/wisdom-bili
+		fi
 		target=$(prompt_url)
 		[ -n "$target" ] || exit 0 ;;
 	-s|--search)
