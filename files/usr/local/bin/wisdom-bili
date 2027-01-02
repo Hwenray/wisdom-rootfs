@@ -331,18 +331,32 @@ class BiliWindow(Gtk.Window):
         self.hide()
         while Gtk.events_pending():
             Gtk.main_iteration()
+        err = ""
         try:
-            subprocess.run([BILI, target])
-        except Exception:  # noqa: BLE001
-            pass
+            r = subprocess.run([BILI, target], capture_output=True, text=True,
+                               errors="replace")
+            if r.returncode != 0:
+                lines = [l for l in (r.stderr or r.stdout or "").splitlines()
+                         if l.strip()]
+                err = lines[-1] if lines else "退出码 %d" % r.returncode
+                sys.stderr.write(r.stderr or "")
+        except Exception as e:  # noqa: BLE001
+            err = str(e)
         self.entry.set_text("")
         self.show_all()
         self.load_history()
+        if err:
+            self.status.set_text("播放失败: " + err)
 
 
 def main():
-    if len(sys.argv) > 1:
-        target = normalize_target(sys.argv[1]) or sys.argv[1]
+    # Wayland app_id comes from prgname; match bili.desktop so Phosh can
+    # associate the window with the app (otherwise the app grid thinks it
+    # never opened and its launch feedback / app switching breaks).
+    GLib.set_prgname("bili")
+    args = [a for a in sys.argv[1:] if a and not a.startswith("-")]
+    if args:
+        target = normalize_target(args[0]) or args[0]
         sys.exit(subprocess.call([BILI, target]))
     win = BiliWindow()
     win.connect("destroy", Gtk.main_quit)

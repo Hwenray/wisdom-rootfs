@@ -24,8 +24,8 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   playback with the Firefox login cookies for 1080p, `wisdom-zram-up` for the
   zstandard zram swap, `wisdom-osk` to toggle the wvkbd on-screen keyboard,
   `wisdom-bili` (touch-first Bilibili browser: popular / search / history),
-  the `wisdom-terminal.desktop` entry for the touch-scrollable
-  `xfce4-terminal`, `wisdom-osk-daemon` to show/hide it when fcitx input contexts focus,
+  the `wisdom-terminal.desktop` entry for `xfce4-terminal`,
+  `wisdom-osk-daemon` to show/hide it when fcitx input contexts focus,
   `wisdom-profile` for scenario DVFS caps, `wisdom-power-probe` and
   `wisdom-power-idle-log` for safe battery-current sampling),
   the fcitx5 pinyin profile and classicui config (`etc/fcitx5/profile`,

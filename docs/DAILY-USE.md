@@ -1153,10 +1153,11 @@ Wi-Fi 的 ~20 mA 是联网必要成本，暂不牺牲连接稳定性去开 aggre
   `console#451`、`ptyxis#567` 同源）。触摸因此被当成一次点击 →
   fcitx 收到 `Reset` → `wisdom-osk-daemon` 把刚被 Hide 的键盘重新弹回，
   正好解释"上滑无效 + Hide 后又弹键盘"。
-- **修复 1：触摸可用的终端**：系统已装 `xfce4-terminal 1.2.0`（GTK3 + VTE3，
-  GTK3 的滚动容器能处理触摸拖动）。新增
+- **修复 1：终端入口**：系统已装 `xfce4-terminal 1.2.0`（GTK3 + VTE3）。新增
   `files/usr/share/applications/wisdom-terminal.desktop`（应用网格「终端（触摸滚动）」），
   `apply.sh` 安装；`kgx` 保留不动。
+  *用户复核（23:59）：终端滚动其实没卡住，只是当时终端内可视高度/内容不足以滚动，
+  上滑没有可滚动的内容，并非 VTE 缺陷导致；`xfce4-terminal` 入口保留作为替代终端。*
 - **修复 2：`wisdom-osk-daemon` 的 Hide 冷却**：检测到 wvkbd 在仍有焦点上下文的
   情况下自行退出（即用户按了 Hide）后，`DISMISS_GRACE=0.8 s` 内忽略残余的
   `Reset`/`FocusIn`，不再立刻把键盘弹回；冷却期过后主动点击文本区仍正常弹回。
@@ -1200,4 +1201,22 @@ Wi-Fi 的 ~20 mA 是联网必要成本，暂不牺牲连接稳定性去开 aggre
 - `scripts/build-wvkbd.sh` 自动套用 0004（判重 `keys_term`）；在平板上用
   `wvkbd.tar.gz` 重新构建并安装到 `/usr/local/bin/wvkbd-mobintl`。重启键盘后新布局生效
   （Term 页的手感待用户验收）。
+
+**24.3 用户反馈修复（2027-01-03 00:02）**
+- 反馈：\"bilibili点了之后闪退好像\"；终端上滑并无卡住，只是当前终端高度/内容不支持滚动。
+- 根因 1：`wisdom-bili` 的 Wayland app_id 默认取 `prgname`（`wisdom-bili`），与桌面
+  文件 ID `bili` 不匹配，phosh 反复报 `Could not find application for app-id 'wisdom-bili'`，
+  应用网格无法把窗口关联到 app（打开反馈异常、窗口切换失效）。修复：`main()` 里
+  `GLib.set_prgname(\"bili\")`，`bili.desktop` 补 `StartupWMClass=bili`。上机验证启动后
+  phosh 不再报 app-id 错误。
+- 根因 2：点视频时 `bili` 解析失败（当时日志 `bili: yt-dlp could not resolve: ...`，
+  疑似 Firefox 占用 cookie DB 时 `--cookies-from-browser firefox` 失败），窗口隐藏后
+  无提示直接回列表，观感像闪退。修复：
+  * `bili` 新增 `ytdlp_stream()`：浏览器 cookie 方式失败时打印提示并匿名重试一次
+    （画质可能降级但能播）；无效 BV 实测输出回退提示与错误后退出码 1。
+  * `wisdom-bili` 播放时捕获 stderr，失败时在状态栏显示 `播放失败: <最后一行错误>`，不再静默；
+    空参数（如桌面入口 `%u` 展开为空串）也打开列表而不是把空 URL 交给 `bili`。
+- 重新部署 `wisdom-bili`、`bili`、`bili.desktop` 并用 `gtk-launch bili` 验证进程存活、
+  无 app-id 告警；错误路径 `BV0000000000` 验证回退与报错正常。
+
 

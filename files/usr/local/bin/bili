@@ -211,21 +211,38 @@ esac
 command -v yt-dlp >/dev/null 2>&1 || die "yt-dlp missing: pacman -S yt-dlp"
 command -v mpv >/dev/null 2>&1 || die "mpv missing: pacman -S mpv"
 
+COOKIE_SOURCE=none
 ytdlp() {
 	if [ -s "$COOKIES" ]; then
+		COOKIE_SOURCE=file
 		yt-dlp "$@" --cookies "$COOKIES"
 	elif [ -n "${BILI_BROWSER:-}" ]; then
 		if [ "$BILI_BROWSER" = none ]; then
 			yt-dlp "$@"
 		else
+			COOKIE_SOURCE=browser
 			yt-dlp "$@" --cookies-from-browser "$BILI_BROWSER"
 		fi
 	elif [ -d "${HOME}/.mozilla/firefox" ] || [ -d "${HOME}/.config/mozilla/firefox" ]; then
 		# Reuse the Firefox login (1080p needs an account).
+		COOKIE_SOURCE=browser
 		yt-dlp "$@" --cookies-from-browser firefox
 	else
 		yt-dlp "$@"
 	fi
+}
+
+# When browser cookies cannot be read (e.g. Firefox holds the cookie DB open
+# or it is being written), retry anonymously instead of failing outright:
+# lower quality, but the video still plays.
+ytdlp_stream() {
+	ytdlp "$@" && return 0
+	if [ "$COOKIE_SOURCE" = browser ]; then
+		printf 'bili: browser cookies failed, retrying without login\n' >&2
+		yt-dlp "$@"
+		return $?
+	fi
+	return 1
 }
 
 # H.264 first at <= MAXH; then any codec at <= MAXH; then whatever plays.
@@ -274,10 +291,10 @@ play_one() {
 			esac ;;
 	esac
 	if [ "$search" = 1 ]; then
-		urls=$(ytdlp -g --no-warnings -f "$fmt" --playlist-items 1 "$one") ||
+		urls=$(ytdlp_stream -g --no-warnings -f "$fmt" --playlist-items 1 "$one") ||
 			die "no playable result for: $one"
 	else
-		urls=$(ytdlp -g --no-warnings -f "$fmt" --no-playlist "$one") ||
+		urls=$(ytdlp_stream -g --no-warnings -f "$fmt" --no-playlist "$one") ||
 			die "yt-dlp could not resolve: $one"
 	fi
 	vid=$(printf '%s\n' "$urls" | sed -n 1p)
