@@ -256,6 +256,19 @@ trap restore_profile EXIT INT TERM
 play_one() {
 	one=$1
 	title=${2:-}
+	tab=$(printf '\t')
+	hist_url=$one
+	hist_title=$title
+	# Resolve search terms / short links to a real URL for history so they can
+	# be replayed directly; skip the extra request for normal bilibili URLs.
+	case "$one" in
+		bilisearch:*|*b23.tv*)
+			meta=$(ytdlp --no-warnings --print '%(webpage_url)u\t%(title)s' \
+				--no-playlist "$one" 2>/dev/null | head -1 || true)
+			case "$meta" in
+				*"$tab"*) hist_url=${meta%%"$tab"*}; hist_title=${meta#*"$tab"} ;;
+			esac ;;
+	esac
 	if [ "$search" = 1 ]; then
 		urls=$(ytdlp -g --no-warnings -f "$fmt" --playlist-items 1 "$one") ||
 			die "no playable result for: $one"
@@ -272,7 +285,7 @@ play_one() {
 		set -- "$@" --audio-file="$aud"
 	fi
 	mpv "$@" "$vid" || true
-	record_history "$one" "$title"
+	record_history "$hist_url" "$hist_title"
 }
 
 if [ "$playlist" = 1 ]; then

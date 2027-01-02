@@ -957,14 +957,20 @@ about:support 原始数据，测试用 profile 与日志已清理。
 
 ---
 
-## 19. 场景性能档 wisdom-profile（2027-01-02，待上机实测）
+## 19. 场景性能档 wisdom-profile（2027-01-02，已上机实测）
 
 用户定稿：键盘维持 0003 现状、笔记暂不动，优先 1（待机功耗）、4（场景性能档）、6（B站/浏览器闭环）。
 
-PPD 在这台机器没有 platform driver，Phosh 快捷设置里的性能档是空壳。新增
-`files/usr/local/bin/wisdom-profile` + `files/etc/systemd/system/wisdom-profile.service`：
+`strings /usr/lib/phosh/phosh` 确认 Phosh 0.59 **只**用 libupower-glib 与
+`net.hadess.SensorProxy`，并不消费 `net.hadess.PowerProfiles`；因此快捷设置
+无法复用，改为「开机默认省电档 + 应用自动切档 + 应用网格手动档」。
+
+新增 `files/usr/local/bin/wisdom-profile` +
+`files/etc/systemd/system/wisdom-profile.service` +
+`files/etc/dbus-1/system.d/org.wisdom.Profile.conf`：
 以 `Type=dbus` 接管 `net.hadess.PowerProfiles`（`apply.sh` 先 mask 原
-`power-profiles-daemon.service`），把 PPD 三档映射到真实 sysfs 上限：
+`power-profiles-daemon.service`），并暴露 `org.wisdom.Profile` 给 CLI/应用；
+把 PPD 三档映射到真实 sysfs 上限：
 
 | 入口 | GPU | A73 | A53 | 用途 |
 |---|---|---|---|---|
@@ -977,11 +983,27 @@ PPD 在这台机器没有 platform driver，Phosh 快捷设置里的性能档是
   （含 `available_frequencies`），`restore` 恢复原始；当前档记入 `last`。
 - CPU 大/小核分组用 `scaling_available_frequencies` 的最大值（>1600 MHz 为
   A73），避免被限频后重新分组错乱。频率选择取不超过目标档的最近支持值。
+- 单位统一为 kHz：cpufreq sysfs 是 kHz，devfreq sysfs 是 Hz，读写时按路径
+  归一化（`to_khz()`），否则 GPU 的 343000000 Hz 会误判为大于 500000 kHz。
 - CLI：`wisdom-profile` 查看、`wisdom-profile notes|draw|video|lite|restore`、
-  `wisdom-profile ppd balanced`；同时暴露 `org.wisdom.Profile`。
+  `wisdom-profile ppd balanced`；普通用户 alarm 经 D-Bus 策略可直接切档。
+- 场景联动：`krita` wrapper 打开时自动 `draw`、退出恢复；`bili` 播放时自动
+  `video`、退出恢复。应用网格增加"性能档"图标
+  （`wisdom-profile-cycle`：notes → draw → video → lite）。
+- 上机实测（2027-01-02 21:31–21:34，root 与 alarm 均通过）：
+
+  | 档 | A73 (cpu6/7) | A53 (cpu0–5) | GPU (11500000.gpu) |
+  |---|---|---|---|
+  | `notes` | 1352 MHz | 1144 MHz | 450 MHz |
+  | `draw` | 1768 MHz | 1586 MHz | 845 MHz |
+  | `video` | 1352 MHz | 1144 MHz | 845 MHz |
+  | `lite` | 1352 MHz | 1014 MHz | 343 MHz |
+
+  `busctl --system get-property net.hadess.PowerProfiles ... ActiveProfile`
+  返回 `s "balanced"`；alarm 用户 `wisdom-profile draw` 成功。
 - 依赖：python3-gi（Gio/GLib，系统已有）。
 
-## 20. B站与浏览器闭环（2027-01-02，待上机实测）
+## 20. B站与浏览器闭环（2027-01-02，已上机实测）
 
 `files/usr/local/bin/bili` 增强：
 
@@ -1001,7 +1023,14 @@ PPD 在这台机器没有 platform driver，Phosh 快捷设置里的性能档是
 `browser.tabs.min_inactive_duration_before_unload=300`（5 min）、
 `browser.sessionstore.interval=30000`、`media.autoplay.default=1`（阻止有声自动播放）。
 
-## 21. 待机功耗安全对照工具（2027-01-02，待上机实测）
+上机实测（21:38–21:42）：`bili --version`、`--quality 720/1080 avc1` 写入
+`~/.config/bili/quality`；`bili -s "猫"` 实际解析并播放 B站 H.264 流，
+播放中 `wisdom-profile` 为 `video`（GPU 845 MHz / CPU notes 级），退出后自动
+恢复 `notes`（GPU 450 MHz）；`xdg-mime query default x-scheme-handler/bilibili`
+返回 `bili.desktop`；`bili --prompt` 所需 GTK3/Gdk 模块可用。搜索词/短链
+播放时额外解析真实 URL 与标题写入 `~/.local/state/bili/history`（最多 30 条）。
+
+## 21. 待机功耗排查（2027-01-02，进行中）
 
 新增 `files/usr/local/bin/wisdom-power-probe`：
 `wisdom-power-probe [LABEL] [SECONDS]` 每 2 s 采样电池 `current_now` 并输出
@@ -1009,8 +1038,20 @@ n/中位数/最小/最大；`--snapshot` 输出运行中服务、CPU/devfreq 当
 **只读小文件，绝不读 `clk_summary`/`pm_genpd_summary`/`regulator_summary`**
 （此前读这些聚合文件导致平板内核卡死）。
 
-电池供电下的对照顺序（每步前后都采样，测完即恢复，避免 SSH 断连）：
-1. baseline（熄屏）→ 2. `rfkill block wifi` → 3. `rfkill block bluetooth` →
-4. `systemctl stop iio-sensor-proxy` → 5. 停 `wisdom-osk-daemon`/fcitx5 →
-6. 对比 `wisdom-profile lite` 与 `notes` 的熄屏电流。
+**关键发现 1：`idle-delay=0`（永不自动熄屏）**。GSettings 默认从不被 Phosh
+熄屏，屏幕与 DECON/GPU 常亮是日常耗电大头（开屏 ~336 mA vs 熄屏低得多）。
+新增 `files/usr/share/glib-2.0/schemas/90-wisdom.gschema.override`
+把 `org.gnome.desktop.session idle-delay` 设为 120 s（`lock-enabled` 保持
+false，拿笔即回会话），`apply.sh` 安装并 `glib-compile-schemas`，上机已验证
+`gsettings get` 返回 `uint32 120`。
+
+**关键发现 2：USB 供电时无法直接读待机电流**。插着 USB 串口时 fuel gauge
+状态为 `Charging`：亮屏充电电流 ~193 mA，熄屏后 ~452 mA（升幅 ~260 mA 即
+屏幕/合成省下的功耗）。要测真实放电电流必须拔掉 USB 供电。
+
+新增 `files/usr/local/bin/wisdom-power-idle-log`：无人值守六阶段对照
+（baseline 45 s → nowifi → nobt → nosensor → lite → restore），每 3 s 写
+`/var/log/wisdom-power-idle.log` 一行 `elapsed,phase,current_uA,voltage_uV,status,capacity`，
+结束时自动恢复 Wi-Fi/BT/iio-sensor-proxy/notes；由 `systemd-run` 启动，
+拔 USB 后仍在本机记录，插回 USB 后经串口读取并分析。
 

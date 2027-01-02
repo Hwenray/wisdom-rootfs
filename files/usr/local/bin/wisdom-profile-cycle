@@ -1,0 +1,15 @@
+#!/bin/sh
+# wisdom-profile-cycle - tap-to-cycle launcher for the Phosh app grid.
+# notes -> draw -> video -> lite -> notes
+set -eu
+cur=$(wisdom-profile 2>/dev/null | sed -n 's/^profile: \([^ ]*\).*/\1/p' || true)
+case "$cur" in
+	notes) next=draw; label="绘画全速 (GPU/CPU 全速)" ;;
+	draw)  next=video; label="B站硬解 (GPU 全速 / CPU 限频)" ;;
+	video) next=lite; label="极省电 (GPU 343 / A73 1352 MHz)" ;;
+	*)     next=notes; label="笔记/浏览 (GPU 450 / A73 1352 MHz)" ;;
+esac
+wisdom-profile "$next" >/dev/null
+if command -v notify-send >/dev/null 2>&1; then
+	notify-send "性能档" "$label" >/dev/null 2>&1 || true
+fi

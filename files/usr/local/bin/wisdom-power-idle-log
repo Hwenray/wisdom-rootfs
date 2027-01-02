@@ -1,0 +1,75 @@
+#!/bin/sh
+# wisdom-power-idle-log - unattended battery-drain comparison for the SM-P200.
+#
+# Run while the screen is off, then unplug USB power. Plug USB back in after
+# the run and read /var/log/wisdom-power-idle.log. Each phase lasts PHASE_SECS
+# (default 45 s) and samples the S2MU004 fuel gauge every 3 s:
+#
+#   baseline   idle screen, Wi-Fi/BT on, notes profile
+#   nowifi     Wi-Fi blocked
+#   nobt       + Bluetooth blocked
+#   nosensor   + iio-sensor-proxy stopped
+#   lite       + wisdom-profile lite
+#   restore    everything back, notes profile
+#
+# No debugfs aggregates are read (clk_summary / pm_genpd_summary /
+# regulator_summary have hung this kernel). Warning: unplugging USB also
+# disconnects the serial console; the log is written on the tablet itself.
+
+set -eu
+LOG=/var/log/wisdom-power-idle.log
+PHASE_SECS=${WISDOM_PHASE_SECS:-45}
+SAMPLE_SECS=${WISDOM_SAMPLE_SECS:-3}
+t0=$(date +%s)
+
+gauge() {
+	cur=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || echo 0)
+	vol=$(cat /sys/class/power_supply/battery/voltage_now 2>/dev/null || echo 0)
+	st=$(cat /sys/class/power_supply/battery/status 2>/dev/null || echo Unknown)
+	cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo 0)
+	printf '%d,%s,%s,%s,%s,%s\n' "$(( $(date +%s) - t0 ))" "$1" "$cur" "$vol" "$st" "$cap" >> "$LOG"
+}
+
+phase() {
+	name=$1
+	end=$(( $(date +%s) + PHASE_SECS ))
+	while [ "$(date +%s)" -lt "$end" ]; do
+		gauge "$name"
+		n=0
+		while [ "$n" -lt "$SAMPLE_SECS" ]; do
+			sleep 1
+			n=$((n + 1))
+		done
+	done
+}
+
+restore() {
+	rfkill unblock wifi >/dev/null 2>&1 || true
+	rfkill unblock bluetooth >/dev/null 2>&1 || true
+	systemctl start iio-sensor-proxy.service >/dev/null 2>&1 || true
+	wisdom-profile notes >/dev/null 2>&1 || true
+}
+trap restore EXIT INT TERM
+
+printf '# elapsed_s,phase,current_uA,voltage_uV,status,capacity\n' > "$LOG"
+printf 'log: %s  phase=%ss sample=%ss  start=%s\n' "$LOG" "$PHASE_SECS" "$SAMPLE_SECS" "$(date '+%F %T')"
+
+# Keep the screen dark even if the USB unplug wakes the wakeup source.
+runuser -u alarm -- env XDG_RUNTIME_DIR=/run/user/1000 \
+	DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+	gdbus call --session --dest org.gnome.ScreenSaver \
+	--object-path /org/gnome/ScreenSaver \
+	--method org.gnome.ScreenSaver.SetActive true >/dev/null 2>&1 || true
+
+phase baseline
+rfkill block wifi >/dev/null 2>&1 || true
+phase nowifi
+rfkill block bluetooth >/dev/null 2>&1 || true
+phase nobt
+systemctl stop iio-sensor-proxy.service >/dev/null 2>&1 || true
+phase nosensor
+wisdom-profile lite >/dev/null 2>&1 || true
+phase lite
+restore
+phase restore
+printf 'done: %s\n' "$(date '+%F %T')"

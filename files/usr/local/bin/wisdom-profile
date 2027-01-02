@@ -145,6 +145,17 @@ def load_orig():
         return None
 
 
+def is_devfreq(path):
+    return "/devfreq/" in path
+
+
+def to_khz(path, val):
+    """cpufreq sysfs is kHz; devfreq sysfs is Hz. Internal values are kHz."""
+    if val is None:
+        return None
+    return val // 1000 if is_devfreq(path) else val
+
+
 def pick_cap(candidates, cap):
     """Nearest supported frequency <= cap; never raise the hardware ceiling."""
     if cap == "orig" or cap is None:
@@ -160,14 +171,25 @@ class ProfileManager:
     def __init__(self):
         self.cpu, self.gpu = discover()
         orig = load_orig()
-        live = {p: read_int(p) for p in self.cpu["big"] + self.cpu["little"] + self.gpu}
+        live = {p: to_khz(p, read_int(p))
+                for p in self.cpu["big"] + self.cpu["little"] + self.gpu}
         gpu_opts = {}
         for p in self.gpu:
             try:
                 with open(os.path.join(os.path.dirname(p), "available_frequencies")) as f:
-                    gpu_opts[p] = f.read().split()
-            except OSError:
+                    gpu_opts[p] = [str(int(x) // 1000) for x in f.read().split()]
+            except (OSError, ValueError):
                 gpu_opts[p] = []
+        if orig:
+            # Normalise an orig.json written by the earlier Hz-mixing version.
+            for p, v in list(orig.get("cpu", {}).items()):
+                if is_devfreq(p) and isinstance(v, int) and v > 10000000:
+                    orig["cpu"][p] = v // 1000
+            for p, v in list(orig.get("gpu", {}).items()):
+                try:
+                    orig["gpu"][p] = [str(int(x) // 1000) for x in v]
+                except (TypeError, ValueError):
+                    pass
         if not orig:
             orig = {"cpu": live, "gpu": gpu_opts}
             os.makedirs(STATE_DIR, exist_ok=True)
@@ -187,18 +209,24 @@ class ProfileManager:
         self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         self.holds = {}
         self.cookie = 0
-        # Take the PPD name only after masking power-profiles-daemon.service.
-        for name, path in ((PPD_NAME, PPD_PATH), (WIS_NAME, WIS_PATH)):
+        # Claim both names synchronously (org.wisdom.Profile is allowed by
+        # /etc/dbus-1/system.d/org.wisdom.Profile.conf).
+        for name in (PPD_NAME, WIS_NAME):
             try:
-                Gio.bus_own_name_on_connection(
-                    self.bus, name, Gio.BusNameOwnerFlags.NONE, None, None
-                )
+                res = self.bus.call_sync(
+                    "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus", "RequestName",
+                    GLib.Variant("(su)", (name, 0)), None,
+                    Gio.DBusCallFlags.NONE, 5000, None,
+                ).unpack()[0]
+                if res != 1:
+                    print("cannot own %s (result %d)" % (name, res), file=sys.stderr)
             except GLib.Error as e:
                 print("cannot own %s: %s" % (name, e), file=sys.stderr)
 
         for name, path, xml in ((WIS_NAME, WIS_PATH, WIS_XML),
                                 (PPD_NAME, PPD_PATH, PPD_XML)):
-            info = Gio.DBusNodeInfo.new_for_xml(xml).nodes[0]
+            info = Gio.DBusNodeInfo.new_for_xml(xml)
             self.bus.register_object(
                 path, info.interfaces[0], self.on_method, self.on_get_prop, None
             )
@@ -208,8 +236,11 @@ class ProfileManager:
         for name in ("scaling_available_frequencies", "available_frequencies"):
             try:
                 with open(os.path.join(d, name)) as f:
-                    return f.read().split()
-            except OSError:
+                    vals = f.read().split()
+                    if is_devfreq(path):
+                        vals = [str(int(x) // 1000) for x in vals]
+                    return vals
+            except (OSError, ValueError):
                 pass
         return self.gpu_opts.get(path) or []
 
@@ -241,7 +272,7 @@ class ProfileManager:
             if target:
                 try:
                     with open(path, "w") as f:
-                        f.write("%d\n" % target)
+                        f.write("%d\n" % (target * 1000 if is_devfreq(path) else target))
                 except OSError as e:
                     print("%s: %s" % (path, e), file=sys.stderr)
         self.profile = profile
@@ -262,8 +293,8 @@ class ProfileManager:
                 "PerformanceDegraded": GLib.Variant("s", ""),
             }
             self.bus.emit_signal(
-                PPD_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
-                GLib.Variant("(sa{sv}as)", (PPD_IFACE, props, [])),
+                None, PPD_PATH, "org.freedesktop.DBus.Properties",
+                "PropertiesChanged", GLib.Variant("(sa{sv}as)", (PPD_IFACE, props, [])),
             )
         except GLib.Error:
             pass
@@ -281,9 +312,9 @@ class ProfileManager:
 
     def caps(self):
         return {
-            "cpu_big": [read_int(p) for p in self.cpu["big"]],
-            "cpu_little": [read_int(p) for p in self.cpu["little"]],
-            "gpu": [read_int(p) for p in self.gpu],
+            "cpu_big": [to_khz(p, read_int(p)) for p in self.cpu["big"]],
+            "cpu_little": [to_khz(p, read_int(p)) for p in self.cpu["little"]],
+            "gpu": [to_khz(p, read_int(p)) for p in self.gpu],
         }
 
     def on_get_prop(self, conn, sender, path, iface, prop):

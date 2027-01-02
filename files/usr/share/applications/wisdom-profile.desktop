@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Performance Profile
+Name[zh_CN]=性能档
+Comment=Switch CPU/GPU performance profile (notes / draw / video / lite)
+Comment[zh_CN]=切换 CPU/GPU 性能档（笔记 / 绘画 / 视频 / 省电）
+Exec=/usr/local/bin/wisdom-profile-cycle
+Icon=preferences-system-performance-symbolic
+Terminal=false
+Categories=Settings;System;

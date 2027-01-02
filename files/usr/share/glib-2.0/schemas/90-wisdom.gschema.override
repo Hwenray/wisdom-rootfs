@@ -1,0 +1,6 @@
+[org.gnome.desktop.session]
+# The tablet shipped with idle-delay=0 (screen never blanks), which keeps
+# DECON and the GPU awake at ~336 mA. Two minutes of inactivity is enough for
+# a notes/drawing tablet; lock-enabled stays false so picking up the S Pen
+# wakes straight back into the session.
+idle-delay=120

@@ -114,8 +114,14 @@ fi
 # on the 7885, so its quick-setting switch is a no-op; mask it and let
 # wisdom-profile own net.hadess.PowerProfiles with real cpufreq/devfreq caps.
 install -m 755 "$here/files/usr/local/bin/wisdom-profile" /usr/local/bin/wisdom-profile
+install -m 755 "$here/files/usr/local/bin/wisdom-profile-cycle" /usr/local/bin/wisdom-profile-cycle
+install -m 644 "$here/files/usr/share/applications/wisdom-profile.desktop" \
+	/usr/share/applications/wisdom-profile.desktop
 install -m 644 "$here/files/etc/systemd/system/wisdom-profile.service" \
 	/etc/systemd/system/wisdom-profile.service
+install -d /etc/dbus-1/system.d
+install -m 644 "$here/files/etc/dbus-1/system.d/org.wisdom.Profile.conf" \
+	/etc/dbus-1/system.d/org.wisdom.Profile.conf
 if [ -f /usr/lib/systemd/system/power-profiles-daemon.service ]; then
 	systemctl mask power-profiles-daemon.service >/dev/null 2>&1 || true
 	systemctl stop power-profiles-daemon.service >/dev/null 2>&1 || true
@@ -126,6 +132,13 @@ if [ -d /run/systemd/system ]; then
 	systemctl restart wisdom-profile.service >/dev/null 2>&1 || true
 fi
 install -m 755 "$here/files/usr/local/bin/wisdom-power-probe" /usr/local/bin/wisdom-power-probe
+install -m 755 "$here/files/usr/local/bin/wisdom-power-idle-log" /usr/local/bin/wisdom-power-idle-log
+install -d /usr/share/glib-2.0/schemas
+install -m 644 "$here/files/usr/share/glib-2.0/schemas/90-wisdom.gschema.override" \
+	/usr/share/glib-2.0/schemas/90-wisdom.gschema.override
+if command -v glib-compile-schemas >/dev/null 2>&1; then
+	glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true
+fi
 
 # Chinese input on a touch tablet: fcitx5 pinyin + wvkbd as the on-screen
 # keyboard. fcitx5 is started with the Wayland frontends disabled (they

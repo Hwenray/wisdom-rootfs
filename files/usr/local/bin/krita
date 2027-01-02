@@ -31,4 +31,24 @@ fi
 if [ "${QT_QPA_PLATFORM}" = "xcb" ]; then
 	export QT_XCB_TABLET_LEGACY_COORDINATES=1
 fi
-exec /usr/bin/krita "$@"
+# Drawing needs the full GPU/CPU ceilings; return to the previous profile
+# (normally "notes") when Krita exits.
+profile_saved=
+if command -v wisdom-profile >/dev/null 2>&1; then
+	profile_saved=$(wisdom-profile 2>/dev/null | sed -n 's/^profile: \([^ ]*\).*/\1/p' || true)
+	if [ -n "$profile_saved" ] && [ "$profile_saved" != draw ]; then
+		wisdom-profile draw >/dev/null 2>&1 || profile_saved=
+	else
+		profile_saved=
+	fi
+fi
+restore_profile() {
+	if [ -n "$profile_saved" ]; then
+		wisdom-profile "$profile_saved" >/dev/null 2>&1 || true
+	fi
+}
+trap restore_profile EXIT INT TERM
+/usr/bin/krita "$@"
+rc=$?
+restore_profile
+exit "$rc"
