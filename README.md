@@ -23,14 +23,17 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   wrappers in `usr/local/bin` (`krita`, `bili` for yt-dlp+mpv hardware
   playback with the Firefox login cookies for 1080p, `wisdom-zram-up` for the
   zstandard zram swap, `wisdom-osk` to toggle the wvkbd on-screen keyboard,
-  `wisdom-osk-daemon` to show/hide it when fcitx input contexts focus),
+  `wisdom-osk-daemon` to show/hide it when fcitx input contexts focus,
+  `wisdom-profile` for scenario DVFS caps, `wisdom-power-probe` for safe
+  battery-current sampling),
   the fcitx5 pinyin profile and classicui config (`etc/fcitx5/profile`,
   `etc/fcitx5/classicui.conf`, installed into alarm's home), the IM
   environment variables (`etc/environment`), the fcitx5/wvkbd
   autostart overrides, the memory sysctl and the masked GNOME background
   services.
-- `docs/DAILY-USE.md` — optimisation plan for the notes/drawing + browser +
-  Bilibili role: what is done in this repo, what still needs the tablet.
+- `docs/DAILY-USE.md` — optimisation log and verified measurements for the
+  notes/drawing + browser + Bilibili role (§19 scenario performance profiles,
+  §20 Bilibili/Firefox loop, §21 standby-power probe).
 - `packages/pacman-Q.txt` — full `pacman -Q` snapshot from the tablet
   (2026-12-23, 869 packages).
 - `packages/pacman-Qqe.txt` — explicitly installed packages.

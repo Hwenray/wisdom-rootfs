@@ -7,20 +7,25 @@
 # v4l2m2m hardware decoder. The MFC firmware has no 10-bit and no encoder.
 #
 # usage:
-#   bili URL|BV...      play a video or a bangumi episode
-#   bili -s KEYWORDS    play the first search hit
-#   bili --prompt       ask for a link in a small window (desktop entry)
-#   bili --version      show yt-dlp and mpv versions
+#   bili URL|BV...        play a video or a bangumi episode
+#   bili -s KEYWORDS      play the first search hit
+#   bili -p URL           play every entry of a playlist / collection in order
+#   bili --prompt         pick from a dialog (history + clipboard + URL)
+#   bili --quality 720    remember the preferred height (default 1080)
+#   bili --quality 1080 hev1   also remember the codec prefix (default avc1)
+#   bili --history        list recently played videos
+#   bili --version        show yt-dlp and mpv versions
 #
 # environment:
 #   BILI_HWDEC        mpv --hwdec mode (default v4l2m2m-copy; "no" = software)
 #   BILI_VO           mpv video output (default gpu; gpu-next stalls here)
-#   BILI_MAX_HEIGHT   highest resolution to request (default 1080)
-#   BILI_QUALITY      preferred vcodec prefix (default avc1; hev1 is 8-bit HEVC)
+#   BILI_MAX_HEIGHT   highest resolution to request (default: saved, else 1080)
+#   BILI_QUALITY      preferred vcodec prefix (default: saved, else avc1)
 #   BILI_COOKIES      Netscape cookies.txt (default ~/.config/bili/cookies.txt)
 #   BILI_BROWSER      read cookies from this browser instead of Firefox
 #                     (default: Firefox when ~/.mozilla/firefox exists; "none"
 #                     disables browser cookies)
+#   BILI_PROFILE      switch wisdom-profile during playback (default: video)
 #
 # 1080p on Bilibili needs a logged-in account. With the default settings the
 # wrapper reuses the tablet's Firefox session (yt-dlp --cookies-from-browser
@@ -31,10 +36,21 @@ set -eu
 
 HWDEC=${BILI_HWDEC:-v4l2m2m-copy}
 VO=${BILI_VO:-gpu}
-MAXH=${BILI_MAX_HEIGHT:-1080}
-QUALITY=${BILI_QUALITY:-avc1}
 COOKIES=${BILI_COOKIES:-${XDG_CONFIG_HOME:-$HOME/.config}/bili/cookies.txt}
+CFG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/bili
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/bili
+QUALITY_FILE=$CFG_DIR/quality
+HISTORY_FILE=$STATE_DIR/history
 REFERER=https://www.bilibili.com/
+
+if [ -s "$QUALITY_FILE" ]; then
+	read -r SAVED_H SAVED_Q < "$QUALITY_FILE" || true
+else
+	SAVED_H=1080
+	SAVED_Q=avc1
+fi
+MAXH=${BILI_MAX_HEIGHT:-${SAVED_H:-1080}}
+QUALITY=${BILI_QUALITY:-${SAVED_Q:-avc1}}
 
 die() { printf 'bili: %s\n' "$*" >&2; exit 1; }
 
@@ -42,24 +58,91 @@ usage() {
 	awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
 }
 
-# GTK entry window for the desktop icon; prints the URL on stdout.
+remember_quality() {
+	mkdir -p "$CFG_DIR"
+	printf '%s %s\n' "$MAXH" "$QUALITY" > "$QUALITY_FILE"
+	printf 'saved: max height %sp, codec %s\n' "$MAXH" "$QUALITY"
+}
+
+record_history() {
+	[ -n "${1:-}" ] || return 0
+	mkdir -p "$STATE_DIR"
+	{
+		date '+%s'
+		printf '\t%s\t%s\n' "${2:-$1}" "$1"
+	} >> "$HISTORY_FILE"
+	# Keep 30 unique URLs, newest first.
+	awk -F '\t' '{ seen[$3] = $0 } END { for (u in seen) print seen[u] }' \
+		"$HISTORY_FILE" | sort -rn | head -30 > "$HISTORY_FILE.new" 2>/dev/null || true
+	if [ -s "$HISTORY_FILE.new" ]; then
+		mv "$HISTORY_FILE.new" "$HISTORY_FILE"
+	else
+		rm -f "$HISTORY_FILE.new"
+	fi
+}
+
+# GTK dialog for the desktop icon: recent history, clipboard prefill, URL entry.
 prompt_url() {
 	command -v python3 >/dev/null 2>&1 || die "python3 missing for --prompt"
-	python3 - <<'PY' 2>/dev/null || true
+	python3 - "$HISTORY_FILE" <<'PY' 2>/dev/null || true
+import os, re, sys
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+from gi.repository import Gtk, Gdk
+
+hist_file = sys.argv[1] if len(sys.argv) > 1 else ""
+rows = []
+try:
+    with open(hist_file) as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3:
+                rows.append((parts[2], parts[1]))
+except OSError:
+    pass
+
+def looks_like_bili(s):
+    return bool(re.search(r"(bilibili\.com|b23\.tv|\bBV[0-9A-Za-z]{10}\b|av\d+)", s or "", re.I))
+
+prefill = ""
+try:
+    clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text()
+    if looks_like_bili(clip):
+        prefill = clip.strip()
+except Exception:
+    pass
 
 dlg = Gtk.Dialog(title="Bilibili")
 dlg.add_button("取消", Gtk.ResponseType.CANCEL)
 dlg.add_button("播放", Gtk.ResponseType.OK)
 dlg.set_default_response(Gtk.ResponseType.OK)
-entry = Gtk.Entry()
-entry.set_placeholder_text("链接、BV 号或关键词")
-entry.set_activates_default(True)
+dlg.set_default_size(680, 440)
+
 box = dlg.get_content_area()
 box.set_border_width(12)
-box.pack_start(entry, True, True, 0)
+box.set_spacing(10)
+
+entry = Gtk.Entry()
+entry.set_placeholder_text("链接、BV 号或关键词")
+entry.set_text(prefill)
+entry.set_activates_default(True)
+box.pack_start(entry, False, False, 0)
+
+if rows:
+    box.pack_start(Gtk.Label(label="最近播放", xalign=0), False, False, 0)
+    model = Gtk.ListStore(str, str)
+    for url, title in rows:
+        model.append([title or url, url])
+    view = Gtk.TreeView(model=model)
+    view.set_headers_visible(False)
+    view.append_column(Gtk.TreeViewColumn("标题", Gtk.CellRendererText(), text=0))
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scroll.add(view)
+    box.pack_start(scroll, True, True, 0)
+    view.connect("row-activated", lambda _v, path, _col: (
+        entry.set_text(model[path][1]), dlg.response(Gtk.ResponseType.OK)))
+
 dlg.show_all()
 
 def on_response(_dlg, resp):
@@ -72,8 +155,9 @@ Gtk.main()
 PY
 }
 
-[ $# -ge 1 ] || { usage >&2; exit 2; }
+[ $# -ge 1 ] || set -- --prompt
 
+playlist=0
 search=0
 case "$1" in
 	-h|--help)
@@ -85,14 +169,36 @@ case "$1" in
 		printf 'yt-dlp %s\n' "$(yt-dlp --version)"
 		mpv --version | sed -n 1p
 		exit 0 ;;
+	--quality)
+		shift
+		[ $# -ge 1 ] || die "--quality needs a height (e.g. 720)"
+		case "$1" in
+			*[!0-9]*) die "quality height must be numeric" ;;
+		esac
+		MAXH=$1
+		[ $# -ge 2 ] && QUALITY=$2
+		remember_quality
+		exit 0 ;;
+	--history)
+		[ -s "$HISTORY_FILE" ] || { echo "no history yet"; exit 0; }
+		while IFS="$(printf '\t')" read -r ts title url; do
+			when=$(date -d "@$ts" '+%m-%d %H:%M' 2>/dev/null || printf '%s' "$ts")
+			printf '%s  %s  %s\n' "$when" "$title" "$url"
+		done < "$HISTORY_FILE"
+		exit 0 ;;
 	--prompt)
 		target=$(prompt_url)
 		[ -n "$target" ] || exit 0 ;;
-	-s)
+	-s|--search)
 		shift
 		[ $# -ge 1 ] || die "-s needs a search term"
 		target="bilisearch:$*"
 		search=1 ;;
+	-p|--playlist)
+		shift
+		[ $# -ge 1 ] || die "-p needs a playlist URL"
+		target=$1
+		playlist=1 ;;
 	-*)
 		die "unknown option $1 (try bili --help)" ;;
 	*)
@@ -122,28 +228,63 @@ ytdlp() {
 # H.264 first at <= MAXH; then any codec at <= MAXH; then whatever plays.
 fmt="bv*[vcodec^=${QUALITY}][height<=${MAXH}]+ba/bv*[height<=${MAXH}]+ba/b"
 
-if [ "$search" = 1 ]; then
-	if ! urls=$(ytdlp -g --no-warnings -f "$fmt" --playlist-items 1 "$target"); then
-		die "no playable result for: $target"
+mpv_args() {
+	set -- --vo="$VO" --hwdec="$HWDEC" --referrer="$REFERER"
+	if [ "${BILI_DEBUG:-0}" = 1 ]; then
+		set -- "$@" --msg-level=vd=v
 	fi
-else
-	if ! urls=$(ytdlp -g --no-warnings -f "$fmt" --no-playlist "$target"); then
-		die "yt-dlp could not resolve: $target"
+	printf '%s\n' "$@"
+}
+
+profile_saved=
+profile_cmd=${BILI_PROFILE:-video}
+if [ -n "$profile_cmd" ] && command -v wisdom-profile >/dev/null 2>&1; then
+	profile_saved=$(wisdom-profile 2>/dev/null | sed -n 's/^profile: \([^ ]*\).*/\1/p' || true)
+	if [ -n "$profile_saved" ] && [ "$profile_saved" != "$profile_cmd" ]; then
+		wisdom-profile "$profile_cmd" >/dev/null 2>&1 || profile_saved=
+	else
+		profile_saved=
 	fi
+fi
+restore_profile() {
+	if [ -n "$profile_saved" ]; then
+		wisdom-profile "$profile_saved" >/dev/null 2>&1 || true
+	fi
+}
+trap restore_profile EXIT INT TERM
+
+play_one() {
+	one=$1
+	title=${2:-}
+	if [ "$search" = 1 ]; then
+		urls=$(ytdlp -g --no-warnings -f "$fmt" --playlist-items 1 "$one") ||
+			die "no playable result for: $one"
+	else
+		urls=$(ytdlp -g --no-warnings -f "$fmt" --no-playlist "$one") ||
+			die "yt-dlp could not resolve: $one"
+	fi
+	vid=$(printf '%s\n' "$urls" | sed -n 1p)
+	aud=$(printf '%s\n' "$urls" | sed -n 2p)
+	[ -n "$vid" ] || die "yt-dlp returned no stream for: $one"
+
+	set -- $(mpv_args)
+	if [ -n "$aud" ]; then
+		set -- "$@" --audio-file="$aud"
+	fi
+	mpv "$@" "$vid" || true
+	record_history "$one" "$title"
+}
+
+if [ "$playlist" = 1 ]; then
+	entries=$(ytdlp --flat-playlist --print '%(webpage_url)u\t%(title)s' "$target") ||
+		die "yt-dlp could not read playlist: $target"
+	[ -n "$entries" ] || die "empty playlist: $target"
+	printf '%s\n' "$entries" | while IFS="$(printf '\t')" read -r url title; do
+		[ -n "$url" ] || continue
+		printf '\nbili: %s\n' "${title:-$url}"
+		play_one "$url" "$title"
+	done
+	exit 0
 fi
 
-vid=$(printf '%s\n' "$urls" | sed -n 1p)
-aud=$(printf '%s\n' "$urls" | sed -n 2p)
-[ -n "$vid" ] || die "yt-dlp returned no stream for: $target"
-
-# Panfrost: mpv's default vo=gpu-next renders only the first frame on this
-# GPU (the same Panfrost GL refresh bug Krita hits on native Wayland);
-# the classic vo=gpu plays fine, 1080p60 included.
-set -- --vo="$VO" --hwdec="$HWDEC" --referrer="$REFERER"
-if [ "${BILI_DEBUG:-0}" = 1 ]; then
-	set -- "$@" --msg-level=vd=v
-fi
-if [ -n "$aud" ]; then
-	set -- "$@" --audio-file="$aud"
-fi
-exec mpv "$@" "$vid"
+play_one "$target"

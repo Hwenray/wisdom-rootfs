@@ -1,0 +1,15 @@
+[Unit]
+Description=SM-P200 scenario performance profiles (PPD-compatible)
+Documentation=file:/usr/local/bin/wisdom-profile
+After=local-fs.target
+Before=graphical.target
+
+[Service]
+Type=dbus
+BusName=net.hadess.PowerProfiles
+ExecStart=/usr/local/bin/wisdom-profile --daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

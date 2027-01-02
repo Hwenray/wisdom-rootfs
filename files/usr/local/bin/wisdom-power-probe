@@ -1,0 +1,80 @@
+#!/bin/sh
+# wisdom-power-probe - safe battery-current sampler for the SM-P200.
+#
+# Reads only small, well-behaved sysfs/proc files. It deliberately never reads
+# clk_summary, pm_genpd_summary or regulator_summary: those debugfs aggregates
+# have hung this kernel before.
+#
+# usage:
+#   wisdom-power-probe [LABEL] [SECONDS]   default: baseline 20
+#   wisdom-power-probe --snapshot          running services, clocks, thermals
+
+set -eu
+
+LABEL=${1:-baseline}
+SECS=${2:-20}
+[ "$LABEL" = --snapshot ] && exec_snapshot=1 || exec_snapshot=0
+
+battery() {
+	for p in /sys/class/power_supply/*; do
+		[ -r "$p/current_now" ] || continue
+		printf '%s %s %s %s\n' "$(basename "$p")" \
+			"$(cat "$p/current_now" 2>/dev/null || echo 0)" \
+			"$(cat "$p/voltage_now" 2>/dev/null || echo 0)" \
+			"$(cat "$p/status" 2>/dev/null || echo Unknown)"
+	done
+}
+
+snapshot() {
+	printf '== battery ==\n'
+	battery
+	printf '== running systemd services ==\n'
+	systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | awk '{print $1}' | head -60
+	printf '== cpu online / cur freq (MHz) ==\n'
+	printf 'online: %s\n' "$(cat /sys/devices/system/cpu/online 2>/dev/null || echo ?)"
+	for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do
+		[ -r "$f" ] || continue
+		printf '  %s %s\n' "$(echo "$f" | cut -d/ -f5)" "$(( $(cat "$f") / 1000 ))"
+	done
+	printf '== devfreq cur_freq (MHz) ==\n'
+	for f in /sys/class/devfreq/*/cur_freq; do
+		[ -r "$f" ] || continue
+		printf '  %s %s\n' "$(basename "$(dirname "$f")")" "$(( $(cat "$f") / 1000 ))"
+	done
+	printf '== thermals (C) ==\n'
+	for f in /sys/class/thermal/thermal_zone*/temp; do
+		[ -r "$f" ] || continue
+		printf '  %s %s\n' "$(basename "$(dirname "$f")")" "$(( $(cat "$f") / 1000 ))"
+	done
+	printf '== top CPU / RSS ==\n'
+	ps -eo pid,comm,%cpu,rss --sort=-%cpu | head -12
+}
+
+if [ "${exec_snapshot:-0}" = 1 ]; then
+	snapshot
+	exit 0
+fi
+
+case "$SECS" in
+	''|*[!0-9]*) echo "usage: wisdom-power-probe [LABEL] [SECONDS]" >&2; exit 2 ;;
+esac
+
+samples=
+n=0
+while [ "$n" -lt "$SECS" ]; do
+	cur=$(battery | awk '{print $2}' | head -1)
+	[ -n "$cur" ] || cur=0
+	samples="$samples $cur"
+	n=$((n + 2))
+	[ "$n" -lt "$SECS" ] && sleep 2 || true
+done
+
+printf '%s: ' "$LABEL"
+printf '%s\n' "$samples" | tr ' ' '\n' | sed '/^$/d' | sort -n | awk -v label="$LABEL" '
+	{ v[NR] = $1 }
+	END {
+		if (NR == 0) { printf "%s: no battery reading\n", label; exit }
+		med = v[int((NR + 1) / 2)]
+		printf "n=%d median=%.1f mA min=%.1f mA max=%.1f mA\n", NR, med / 1000, v[1] / 1000, v[NR] / 1000
+	}'
+battery | head -1 | awk '{ printf "  gauge: %s status=%s voltage=%.2f V\n", $1, $4, $3 / 1000000 }'

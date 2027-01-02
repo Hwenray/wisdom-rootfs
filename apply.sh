@@ -92,11 +92,40 @@ done
 install -m 755 "$here/files/usr/local/bin/krita" /usr/local/bin/krita
 
 # bili: yt-dlp + mpv with the v4l2m2m (MFC) hardware decoder; Bilibili's web
-# player in Firefox is software H.264 only.
+# player in Firefox is software H.264 only. Remembered quality, history,
+# playlists and clipboard prefill live in ~/.config/bili and ~/.local/state/bili.
 install -m 755 "$here/files/usr/local/bin/bili" /usr/local/bin/bili
 install -d /usr/share/applications
 install -m 644 "$here/files/usr/share/applications/bili.desktop" \
 	/usr/share/applications/bili.desktop
+if command -v update-desktop-database >/dev/null 2>&1; then
+	update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+if command -v xdg-mime >/dev/null 2>&1 && id alarm >/dev/null 2>&1; then
+	alarm_home=$(getent passwd alarm | cut -d: -f6)
+	for scheme in x-scheme-handler/bilibili x-scheme-handler/b23.tv; do
+		runuser -u alarm -- env HOME="$alarm_home" \
+			XDG_CONFIG_HOME="$alarm_home/.config" \
+			xdg-mime default bili.desktop "$scheme" >/dev/null 2>&1 || true
+	done
+fi
+
+# Scenario performance profiles. power-profiles-daemon has no platform driver
+# on the 7885, so its quick-setting switch is a no-op; mask it and let
+# wisdom-profile own net.hadess.PowerProfiles with real cpufreq/devfreq caps.
+install -m 755 "$here/files/usr/local/bin/wisdom-profile" /usr/local/bin/wisdom-profile
+install -m 644 "$here/files/etc/systemd/system/wisdom-profile.service" \
+	/etc/systemd/system/wisdom-profile.service
+if [ -f /usr/lib/systemd/system/power-profiles-daemon.service ]; then
+	systemctl mask power-profiles-daemon.service >/dev/null 2>&1 || true
+	systemctl stop power-profiles-daemon.service >/dev/null 2>&1 || true
+fi
+systemctl enable wisdom-profile.service >/dev/null 2>&1 || true
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload >/dev/null 2>&1 || true
+	systemctl restart wisdom-profile.service >/dev/null 2>&1 || true
+fi
+install -m 755 "$here/files/usr/local/bin/wisdom-power-probe" /usr/local/bin/wisdom-power-probe
 
 # Chinese input on a touch tablet: fcitx5 pinyin + wvkbd as the on-screen
 # keyboard. fcitx5 is started with the Wayland frontends disabled (they

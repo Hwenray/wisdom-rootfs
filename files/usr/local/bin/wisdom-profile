@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""wisdom-profile - scenario DVFS caps for the SM-P200 (Exynos 7885).
+
+The stock power-profiles-daemon has no platform driver on this board, so its
+quick-setting switch does nothing. This daemon owns the same
+net.hadess.PowerProfiles D-Bus name and translates the three PPD profiles into
+real cpufreq/devfreq caps through the standard sysfs knobs exposed by
+wisdom-dvfs (CPU) and panfrost/exynos-bus (GPU):
+
+  power-saver -> lite   (GPU <= 428 MHz, A73 <= 1352 MHz, A53 <= 1014 MHz)
+  balanced    -> notes  (GPU <= 500 MHz, A73 <= 1400 MHz, A53 <= 1200 MHz)
+  performance -> draw   (full stock limits)
+
+An extra "video" profile (GPU full, CPUs capped at notes level) is available
+for the MFC hardware decoder: video decode is done by s5p-mfc, so letting the
+A73s boost only wastes power and generates heat while mpv's vo=gpu still needs
+the full GPU clock. `bili` switches to it while playing and restores the
+previous profile on exit.
+
+Usage:
+  wisdom-profile                 show current profile and live caps
+  wisdom-profile lite|notes|draw|video|restore
+  wisdom-profile ppd power-saver|balanced|performance
+  wisdom-profile --daemon        run the system D-Bus service (root)
+
+Caps are derived from the hardware's original sysfs limits, recorded once in
+/var/lib/wisdom-profile/orig.json; "restore" puts everything back.
+"""
+
+import glob
+import json
+import os
+import sys
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+STATE_DIR = "/var/lib/wisdom-profile"
+ORIG_FILE = os.path.join(STATE_DIR, "orig.json")
+LAST_FILE = os.path.join(STATE_DIR, "last")
+
+PPD_NAME = "net.hadess.PowerProfiles"
+PPD_PATH = "/net/hadess/PowerProfiles"
+PPD_IFACE = "net.hadess.PowerProfiles"
+WIS_NAME = "org.wisdom.Profile"
+WIS_PATH = "/org/wisdom/Profile"
+WIS_IFACE = "org.wisdom.Profile"
+
+# Cap tables in Hz. "orig" means restore the value recorded at first start.
+PROFILES = {
+    "lite":  {"gpu": 428000,  "big": 1352000, "little": 1014000, "ppd": "power-saver"},
+    "notes": {"gpu": 500000,  "big": 1400000, "little": 1200000, "ppd": "balanced"},
+    "draw":  {"gpu": "orig",  "big": "orig",  "little": "orig",  "ppd": "performance"},
+    "video": {"gpu": "orig",  "big": 1400000, "little": 1200000, "ppd": "balanced"},
+}
+PPD_TO_PROFILE = {"power-saver": "lite", "balanced": "notes", "performance": "draw"}
+PPD_SUMMARIES = {
+    "power-saver": ("省电 / 手写笔记", "battery-symbolic"),
+    "balanced": ("笔记 / 浏览", "preferences-system-performance-symbolic"),
+    "performance": ("绘画 / 全速", "preferences-system-performance-symbolic"),
+}
+PPD_ORDER = ["power-saver", "balanced", "performance"]
+
+WIS_XML = """
+<node>
+  <interface name="org.wisdom.Profile">
+    <method name="Set">
+      <arg type="s" name="profile" direction="in"/>
+      <arg type="b" name="ok" direction="out"/>
+    </method>
+    <method name="Get">
+      <arg type="s" name="profile" direction="out"/>
+      <arg type="a{sv}" name="caps" direction="out"/>
+    </method>
+    <method name="Restore">
+      <arg type="b" name="ok" direction="out"/>
+    </method>
+  </interface>
+</node>
+"""
+
+PPD_XML = """
+<node>
+  <interface name="net.hadess.PowerProfiles">
+    <method name="HoldProfile">
+      <arg type="s" name="profile" direction="in"/>
+      <arg type="s" name="reason" direction="in"/>
+      <arg type="s" name="application" direction="in"/>
+      <arg type="s" name="cookie" direction="out"/>
+    </method>
+    <method name="ReleaseProfile">
+      <arg type="s" name="cookie" direction="in"/>
+    </method>
+    <property name="ActiveProfile" type="s" access="read"/>
+    <property name="Profiles" type="aa{sv}" access="read"/>
+    <property name="Actions" type="s" access="read"/>
+    <property name="PerformanceInhibited" type="s" access="read"/>
+    <property name="PerformanceDegraded" type="s" access="read"/>
+  </interface>
+</node>
+"""
+
+
+def discover():
+    """Return the cpufreq and devfreq sysfs nodes present on this board."""
+    cpu = {}
+    for path in sorted(glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_max_freq")):
+        # Exynos 7885: A53 cluster tops at 1586 MHz, A73 at 1768 MHz. Use the
+        # OPP table rather than the current max_freq, which may already be capped.
+        try:
+            with open(os.path.join(os.path.dirname(path), "scaling_available_frequencies")) as f:
+                top = max(int(x) for x in f.read().split())
+        except (OSError, ValueError):
+            try:
+                with open(path) as f:
+                    top = int(f.read().strip())
+            except (OSError, ValueError):
+                continue
+        group = "big" if top > 1600000 else "little"
+        cpu.setdefault(group, []).append(path)
+
+    gpu = []
+    for path in sorted(glob.glob("/sys/class/devfreq/*/max_freq")):
+        name = os.path.basename(os.path.dirname(path))
+        if "gpu" in name.lower() or "mali" in name.lower() or "g3d" in name.lower():
+            gpu.append(path)
+    return cpu, gpu
+
+
+def read_int(path):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def load_orig():
+    try:
+        with open(ORIG_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def pick_cap(candidates, cap):
+    """Nearest supported frequency <= cap; never raise the hardware ceiling."""
+    if cap == "orig" or cap is None:
+        return None
+    opts = [int(x) for x in candidates if x.isdigit()]
+    if not opts:
+        return cap
+    below = [x for x in opts if x <= cap]
+    return max(below) if below else min(opts)
+
+
+class ProfileManager:
+    def __init__(self):
+        self.cpu, self.gpu = discover()
+        orig = load_orig()
+        live = {p: read_int(p) for p in self.cpu["big"] + self.cpu["little"] + self.gpu}
+        gpu_opts = {}
+        for p in self.gpu:
+            try:
+                with open(os.path.join(os.path.dirname(p), "available_frequencies")) as f:
+                    gpu_opts[p] = f.read().split()
+            except OSError:
+                gpu_opts[p] = []
+        if not orig:
+            orig = {"cpu": live, "gpu": gpu_opts}
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(ORIG_FILE, "w") as f:
+                json.dump(orig, f, indent=2)
+        self.gpu_opts = orig.get("gpu") or gpu_opts
+        self.orig = orig
+
+        try:
+            with open(LAST_FILE) as f:
+                self.profile = f.read().strip()
+        except OSError:
+            self.profile = ""
+        if self.profile not in PROFILES:
+            self.profile = "notes"
+
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.holds = {}
+        self.cookie = 0
+        # Take the PPD name only after masking power-profiles-daemon.service.
+        for name, path in ((PPD_NAME, PPD_PATH), (WIS_NAME, WIS_PATH)):
+            try:
+                Gio.bus_own_name_on_connection(
+                    self.bus, name, Gio.BusNameOwnerFlags.NONE, None, None
+                )
+            except GLib.Error as e:
+                print("cannot own %s: %s" % (name, e), file=sys.stderr)
+
+        for name, path, xml in ((WIS_NAME, WIS_PATH, WIS_XML),
+                                (PPD_NAME, PPD_PATH, PPD_XML)):
+            info = Gio.DBusNodeInfo.new_for_xml(xml).nodes[0]
+            self.bus.register_object(
+                path, info.interfaces[0], self.on_method, self.on_get_prop, None
+            )
+
+    def available(self, path):
+        d = os.path.dirname(path)
+        for name in ("scaling_available_frequencies", "available_frequencies"):
+            try:
+                with open(os.path.join(d, name)) as f:
+                    return f.read().split()
+            except OSError:
+                pass
+        return self.gpu_opts.get(path) or []
+
+    def apply(self, profile, persist=True):
+        if profile == "restore":
+            profile = "draw"
+        if profile not in PROFILES:
+            return False
+        cfg = PROFILES[profile]
+        for group in ("big", "little"):
+            for path in self.cpu[group]:
+                target = cfg[group]
+                if target == "orig":
+                    target = self.orig["cpu"].get(path)
+                else:
+                    target = pick_cap(self.available(path), target)
+                if target:
+                    try:
+                        with open(path, "w") as f:
+                            f.write("%d\n" % target)
+                    except OSError as e:
+                        print("%s: %s" % (path, e), file=sys.stderr)
+        for path in self.gpu:
+            target = cfg["gpu"]
+            if target == "orig":
+                target = self.orig["cpu"].get(path)
+            else:
+                target = pick_cap(self.available(path), target)
+            if target:
+                try:
+                    with open(path, "w") as f:
+                        f.write("%d\n" % target)
+                except OSError as e:
+                    print("%s: %s" % (path, e), file=sys.stderr)
+        self.profile = profile
+        if persist:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with open(LAST_FILE, "w") as f:
+                f.write(profile + "\n")
+        self.emit_properties()
+        return True
+
+    def emit_properties(self):
+        try:
+            props = {
+                "ActiveProfile": GLib.Variant("s", PROFILES[self.profile]["ppd"]),
+                "Profiles": GLib.Variant("aa{sv}", self.ppd_profiles()),
+                "Actions": GLib.Variant("s", ""),
+                "PerformanceInhibited": GLib.Variant("s", ""),
+                "PerformanceDegraded": GLib.Variant("s", ""),
+            }
+            self.bus.emit_signal(
+                PPD_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                GLib.Variant("(sa{sv}as)", (PPD_IFACE, props, [])),
+            )
+        except GLib.Error:
+            pass
+
+    def ppd_profiles(self):
+        out = []
+        for name in PPD_ORDER:
+            summary, icon = PPD_SUMMARIES[name]
+            out.append({
+                "Name": GLib.Variant("s", name),
+                "Summary": GLib.Variant("s", summary),
+                "IconName": GLib.Variant("s", icon),
+            })
+        return out
+
+    def caps(self):
+        return {
+            "cpu_big": [read_int(p) for p in self.cpu["big"]],
+            "cpu_little": [read_int(p) for p in self.cpu["little"]],
+            "gpu": [read_int(p) for p in self.gpu],
+        }
+
+    def on_get_prop(self, conn, sender, path, iface, prop):
+        if prop == "ActiveProfile":
+            return GLib.Variant("s", PROFILES[self.profile]["ppd"])
+        if prop == "Profiles":
+            return GLib.Variant("aa{sv}", self.ppd_profiles())
+        if prop in ("Actions", "PerformanceInhibited", "PerformanceDegraded"):
+            return GLib.Variant("s", "")
+        return None
+
+    def on_method(self, conn, sender, path, iface, method, params, inv):
+        if iface == WIS_IFACE:
+            if method == "Set":
+                name = params.unpack()[0]
+                inv.return_value(GLib.Variant("(b)", (self.apply(name),)))
+                return
+            if method == "Get":
+                inv.return_value(GLib.Variant("(sa{sv})", (self.profile, {
+                    k: GLib.Variant("ai", v if v is not None else [])
+                    for k, v in self.caps().items()
+                })))
+                return
+            if method == "Restore":
+                inv.return_value(GLib.Variant("(b)", (self.apply("restore"),)))
+                return
+        elif iface == PPD_IFACE:
+            if method == "HoldProfile":
+                ppd, reason, app = params.unpack()
+                profile = PPD_TO_PROFILE.get(ppd, "notes")
+                self.cookie += 1
+                key = str(self.cookie)
+                self.holds[key] = (app or "unknown", reason or "")
+                self.apply(profile)
+                inv.return_value(GLib.Variant("(s)", (key,)))
+                return
+            if method == "ReleaseProfile":
+                self.holds.pop(params.unpack()[0], None)
+                inv.return_value(GLib.Variant("()", ()))
+                return
+        inv.return_error(Gio.dbus_error_quark(), 1, "not implemented")
+
+
+def client(args):
+    if not args:
+        methods = (WIS_NAME, WIS_PATH, WIS_IFACE, "Get", GLib.Variant("()", ()))
+    elif args[0] == "restore":
+        methods = (WIS_NAME, WIS_PATH, WIS_IFACE, "Restore", GLib.Variant("()", ()))
+    elif args[0] == "ppd" and len(args) == 2 and args[1] in PPD_TO_PROFILE:
+        methods = (PPD_NAME, PPD_PATH, PPD_IFACE, "HoldProfile",
+                   GLib.Variant("(sss)", (args[1], "wisdom-profile", "wisdom-profile")))
+    elif len(args) == 1 and args[0] in PROFILES:
+        methods = (WIS_NAME, WIS_PATH, WIS_IFACE, "Set",
+                   GLib.Variant("(s)", (args[0],)))
+    else:
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        res = bus.call_sync(methods[0], methods[1], methods[2], methods[3],
+                            methods[4], None, Gio.DBusCallFlags.NONE, 5000, None)
+        out = res.unpack()
+    except GLib.Error as e:
+        print("wisdom-profile: %s (is wisdom-profile.service running?)" % e,
+              file=sys.stderr)
+        return 1
+    if methods[3] == "Get":
+        profile, caps = out
+        print("profile: %s (PPD %s)" % (profile, PROFILES[profile]["ppd"]))
+        for k, v in caps.items():
+            print("  %-10s %s MHz" % (k, ", ".join("%d" % (x // 1000) for x in v)))
+    else:
+        print("%s: ok" % " ".join(args))
+    return 0
+
+
+def main():
+    if len(sys.argv) == 2 and sys.argv[1] == "--daemon":
+        mgr = ProfileManager()
+        mgr.apply(mgr.profile)
+        GLib.MainLoop().run()
+        return 0
+    return client(sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

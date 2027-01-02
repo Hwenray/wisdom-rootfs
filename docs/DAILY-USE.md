@@ -954,3 +954,63 @@ about:support 原始数据，测试用 profile 与日志已清理。
   - 产物 md5：`/usr/local/bin/wvkbd-mobintl`
     `94c29e3b4c5eb03363c8da17593e2566`、`im-fcitx5.so`
     `300b5de8a92e3cf04159ed603028d21b`。
+
+---
+
+## 19. 场景性能档 wisdom-profile（2027-01-02，待上机实测）
+
+用户定稿：键盘维持 0003 现状、笔记暂不动，优先 1（待机功耗）、4（场景性能档）、6（B站/浏览器闭环）。
+
+PPD 在这台机器没有 platform driver，Phosh 快捷设置里的性能档是空壳。新增
+`files/usr/local/bin/wisdom-profile` + `files/etc/systemd/system/wisdom-profile.service`：
+以 `Type=dbus` 接管 `net.hadess.PowerProfiles`（`apply.sh` 先 mask 原
+`power-profiles-daemon.service`），把 PPD 三档映射到真实 sysfs 上限：
+
+| 入口 | GPU | A73 | A53 | 用途 |
+|---|---|---|---|---|
+| `power-saver` → `lite` | ≤428 MHz | ≤1352 MHz | ≤1014 MHz | 极省电手写 |
+| `balanced` → `notes`（开机默认） | ≤500 MHz | ≤1400 MHz | ≤1200 MHz | 笔记/浏览 |
+| `performance` → `draw` | 原始上限 845 | 原始 1768 | 原始 1586 | Krita/绘画全速 |
+| `video`（仅 `org.wisdom.Profile`） | 原始 845 | ≤1400 MHz | ≤1200 MHz | MFC 硬解 B站，保 GPU 合成、不给 A73 boost |
+
+- 首次启动把 cpufreq/devfreq 原始上限记入 `/var/lib/wisdom-profile/orig.json`
+  （含 `available_frequencies`），`restore` 恢复原始；当前档记入 `last`。
+- CPU 大/小核分组用 `scaling_available_frequencies` 的最大值（>1600 MHz 为
+  A73），避免被限频后重新分组错乱。频率选择取不超过目标档的最近支持值。
+- CLI：`wisdom-profile` 查看、`wisdom-profile notes|draw|video|lite|restore`、
+  `wisdom-profile ppd balanced`；同时暴露 `org.wisdom.Profile`。
+- 依赖：python3-gi（Gio/GLib，系统已有）。
+
+## 20. B站与浏览器闭环（2027-01-02，待上机实测）
+
+`files/usr/local/bin/bili` 增强：
+
+- 画质记忆：`--quality 720` 或 `--quality 1080 hev1` 写入
+  `~/.config/bili/quality`，下次直接沿用；`BILI_MAX_HEIGHT`/`BILI_QUALITY` 仍可临时覆盖。
+- 播放列表：`-p URL` 用 `yt-dlp --flat-playlist` 列出条目后逐条播放（按 q 跳下一条）。
+- 历史与桌面入口：`~/.local/state/bili/history` 保留最近 30 条去重记录；
+  `bili --prompt`（桌面图标无参启动即调用）提供链接输入 + 剪贴板 B站链接预填 +
+  历史列表点选；`bili --history` 命令行查看。`bili.desktop` 改为 `Exec=bili %u`
+  并声明 `x-scheme-handler/bilibili`、`x-scheme-handler/b23.tv`，`apply.sh`
+  以 alarm 用户 `xdg-mime default` 关联。
+- 场景联动：播放前切 `wisdom-profile video`，退出（含 INT/TERM）恢复进入前的档。
+
+`wisdom-linux-p200/target/image/overlay/etc/firefox/policies/policies.json`
+补 4 项低内存/省电策略（均 `Status: default`，允许用户在 about:config 改）：
+`browser.cache.memory.capacity=98304`（96 MiB）、
+`browser.tabs.min_inactive_duration_before_unload=300`（5 min）、
+`browser.sessionstore.interval=30000`、`media.autoplay.default=1`（阻止有声自动播放）。
+
+## 21. 待机功耗安全对照工具（2027-01-02，待上机实测）
+
+新增 `files/usr/local/bin/wisdom-power-probe`：
+`wisdom-power-probe [LABEL] [SECONDS]` 每 2 s 采样电池 `current_now` 并输出
+n/中位数/最小/最大；`--snapshot` 输出运行中服务、CPU/devfreq 当前频率、温度、Top CPU/RSS。
+**只读小文件，绝不读 `clk_summary`/`pm_genpd_summary`/`regulator_summary`**
+（此前读这些聚合文件导致平板内核卡死）。
+
+电池供电下的对照顺序（每步前后都采样，测完即恢复，避免 SSH 断连）：
+1. baseline（熄屏）→ 2. `rfkill block wifi` → 3. `rfkill block bluetooth` →
+4. `systemctl stop iio-sensor-proxy` → 5. 停 `wisdom-osk-daemon`/fcitx5 →
+6. 对比 `wisdom-profile lite` 与 `notes` 的熄屏电流。
+
