@@ -1,13 +1,35 @@
 # 日常使用优化：笔记/绘画 + 浏览器 + B 站
 
 定位：**手写笔记 / 绘画为主，偶尔浏览器，B 站看视频**。
-基线：2026-12-30 的 Phosh 镜像、opt-in MFC BOOT（`8fa0d8b8...`）+ `s5p-mfc.ko`
-（`5160f9f2...`）+ `/lib/firmware/s5p-mfc-v11.fw`。硬件：SM-P200，Exynos 7904
-（2×A73 + 6×A53），3 GB RAM，1200×1920 8"，32 GB eMMC，Wacom W9019 EMR 笔
-（无源、无电池、4096 级压感 + 倾斜 + 橡皮 + 侧键）。
+硬件：SM-P200，Exynos 7885（2×A73 + 6×A53），3 GB RAM，1200×1920 8"，
+32 GB eMMC，Wacom W9019 EMR 笔（无源、无电池、4096 级压感 + 倾斜 + 橡皮 + 侧键）。
+2026-12-30 初始基线：Phosh 镜像、opt-in MFC BOOT（`8fa0d8b8...`）+ `s5p-mfc.ko`
+（`5160f9f2...`）+ `/lib/firmware/s5p-mfc-v11.fw`；此后已演进为默认 BOOT 内置
+MFC（见 §9）与 120 s 自动熄屏（见 §21）。
 
-本文只列**按这个定位**的缺口与做法；内核移植的其它方向见
+**阅读顺序**：§0 是当前状态总览；§1–§6 是 2026-12-30 的初始基线与路线图，
+保留为历史排查起点；**§7–§21 是 2026-12-31 至 2027-01-02 的实际改动与实测结果，
+凡与前文冲突一律以后者为准**。内核移植的其它方向见
 `wisdom-linux-p200/docs/P200.md`。
+
+---
+
+## 0. 当前状态总览（2027-01-02）
+
+| 项 | 当前状态 | 详见 |
+|---|---|---|
+| 内核 / BOOT | `6.18.65-wisdom+ #5`，MFC 固化进默认 DT，initramfs 可恢复脏 ext4 journal 并重试 eMMC probe，不再卡诊断屏 | §9、wisdom-linux-p200 `P200.md` |
+| 内存 | MFC guard 无界循环已加 8 MiB 预算上限；`MemAvailable` 由 0.2–0.9 GB 升至 1.5–2.2 GB；zstd zram + `swappiness=130`；屏蔽 localsearch/gnome-software/avahi/geoclue | §7、§8、§21 |
+| 中文输入 | fcitx5 拼音 + wvkbd 4 行 Android 风格键盘 + fcitx5-gtk 候选条贴键盘上沿，底部全出血条带与 home pill；Hide/自动弹出/中英切换/Shift/Caps/连删均实测；键盘与笔记手感本轮冻结保留 | §10、§12、§18 |
+| S Pen / 掌托 | phoc 0001–0005：非手写 app 笔转触摸回退、手写 app 走 tablet-v2、笔 proximity 期间掌托抑制（与三星原厂一致，不加开关） | §17 |
+| 自动亮度 / 旋转 | VEML3328 → `iio-sensor-proxy` → Phosh 9 档分桶（phosh 0005 修复 claim 偶发失效）；LIS2DS12 → Phosh 自动旋转四方向实测 | §14–§16 |
+| 相机 | `wisdom-camera`（V4L2 BA10 GRBG，软件双线性去马赛克 + AWB/AE，最近邻预览缩放，~10 fps，JPEG 拍照，前后摄切换）；GNOME Camera/Webcamoid 仍不可用 | §13 |
+| B 站 / Firefox | `bili` 用 MFC `v4l2m2m-copy` 播 1080p H.264；画质记忆、播放列表、历史、剪贴板预填 GTK 弹窗、`bilibili://`/`b23.tv` MIME 关联；Firefox 软 WebRender + 进程/缓存/内存/自动播放策略 + 侧载 uBlock | §6、§20 |
+| 场景性能档 | `wisdom-profile`：默认 `notes`（GPU 450 / A73 1352 / A53 1144 MHz）、Krita 自动 `draw`、bili 自动 `video`、应用网格「性能档」手动循环；四档实测 | §19 |
+| 待机功耗 | `idle-delay` 0→120 s 自动熄屏（最大收益，熄屏省 ~220 mA）；稳定熄屏 ~110 mA、开屏 ~336 mA；Wi-Fi ~20 mA；软件服务/DVFS ±1 mA；剩余属常开硬件域，不做内核 cpuidle/suspend | §21 |
+
+本轮用户定稿：**键盘维持现状、笔记暂不管、掌托抑制维持始终生效**；已完成
+1（待机功耗）、4（场景性能档）、6（B站/浏览器闭环）。
 
 ---
 
@@ -22,9 +44,9 @@
 | 笔跨窗口/跨 bar 笔画跳变 | phoc 0002：投影回抓取 surface，已验证误差 < 0.002 px |
 | Krita 6.0.5 | 可用：`/usr/local/bin/krita` 走 XWayland `xcb` + Panfrost GL，`QT_XCB_TABLET_LEGACY_COORDINATES=1` 修正 1.5x 缩放下的笔尖偏移；Wayland 原生路径画布不刷新 |
 | GTK 应用的原生 pen | 可用（tablet-v2，压感/倾斜直通） |
-| **笔记应用** | **缺**：只有 Krita（绘画向）和 gnome-notes（无墨水手写）。没有 PDF 批注 / 分页 / 文本搜索 / 录音的笔记工具 |
-| **掌托误触（系统层）** | **已做**：phoc 0005 在笔工具 proximity（及离开后 400 ms）内吞掉新的触摸 down，进入 proximity 时取消已按下的触摸；见 §17。极端情况（笔悬停时想用另一只手拖画布）会失效，暂无一键开关 |
-| **中文输入** | **缺**：ibus 1.5.35 在，但**没有任何拼音引擎**；squeekboard 只有西文布局。笔记里的中文文本、浏览器搜索框都打不了中文 |
+| **笔记应用** | **已装**（2026-12-31）：Xournal++ 1.3.8 + rnote 0.14.2。rnote 在 `GSK_RENDERER=cairo` 下 S Pen/触摸卡顿，手写笔记以 **Xournal++** 为主力，Krita 绘画表现不错（§7） |
+| **掌托误触（系统层）** | **已做**：phoc 0005 在笔工具 proximity（及离开后 400 ms）内吞掉新的触摸 down，进入 proximity 时取消已按下的触摸；见 §17。与三星原厂「必须移开笔才能触摸」一致，用户确认不加开关 |
+| **中文输入** | **已解决**（2026-12-31～2027-01-01）：fcitx5 拼音 + wvkbd 4 行 Android 风格键盘 + fcitx5-gtk 候选条贴键盘上沿，Phosh 搜索框/mousepad 实测上屏；见 §10、§12、§18 |
 | 横竖屏 | **已可用**：加速度计（LIS2DS12）→ `iio-sensor-proxy` → Phosh 0.59 自动旋转（四方向，无陀螺）；35° 阈值 + 5° 回差，平放不乱转；快捷设置旋转按钮可锁定/长按切固定，见 §15 |
 | 自动亮度 | **已可用**：光感 VEML3328（`wisdom-light`）→ `iio-sensor-proxy` → Phosh 0.59 原生自动亮度（9 档分桶），不用改 rootfs，见 §14 |
 | 导出/同步 | 无 syncthing/rsync 服务；只能 ssh/scp 或拔 microSD |
@@ -38,17 +60,17 @@
 | 项 | 状态 |
 |---|---|
 | Firefox 162 + noto-fonts-cjk | 已装 |
-| `policies.json` | 禁 AV1/VP9/WebM（强制 H.264）、禁遥测；**但 `gfx.webrender.all=true`、`layers.acceleration.force-enabled=true`，与 README“WebRender 在 Mali-G71 四角花屏、关掉可避”直接矛盾**，是 XFCE 期残留，需按实测重写 |
-| 硬件视频解码 | Firefox 在 Linux 只用 VA-API，**用不了 MFC（v4l2m2m）**，网页视频永远软解 |
-| 内存 | 3 GB 上 Firefox + GNOME 栈，默认进程模型偏重；无广告拦截 |
-| 触摸 + 虚拟键盘 | Phosh/wayland 原生可触控；X Wayland 下 squeekboard 与 Firefox 的配合需实测 |
+| `policies.json` | **已按实测重写**：禁 AV1/VP9/WebM、禁遥测、软 WebRender、进程数 2/1、磁盘缓存 256 MiB + 内存缓存 96 MiB、5 min 标签卸载、`unloadOnLowMemory`、阻止有声自动播放；uBlock Origin 侧载到 `/usr/lib/firefox/distribution/extensions/`（AMO HTTP 451 绕法） |
+| 硬件视频解码 | Firefox 在 Linux 只用 VA-API，**用不了 MFC（v4l2m2m）**，网页视频永远软解；1080P 走 `bili`（§6、§20） |
+| 内存 | 已限进程/缓存并启用低内存卸载、zstd zram 与后台精简（§7、§20）；`MemAvailable ≈ 1.5 GB` |
+| 触摸 + 虚拟键盘 | **已实测**：wvkbd Android 风格布局 + fcitx5-gtk 候选条贴键盘上沿，Phosh/Firefox 类 GTK 应用可触控打字；Qt 应用候选窗仍走 fcitx5-qt 自身窗口 |
 
 ### 1.3 B 站
 
 | 路线 | 可行性 |
 |---|---|
-| Firefox 网页直看 | 软解 H.264。未登录最高 480P（登录 720P/1080P）。480P 软解没问题；720P 勉强；1080P 大概率掉帧发热。弹幕/评论/推荐流只有网页有 |
-| **mpv + yt-dlp + `v4l2m2m`** | **走 MFC 硬解**。平板现在就跑着 opt-in MFC BOOT，`s5p-mfc` 已注册解码节点；yt-dlp 出 H.264/HEVC 8-bit DASH 流 → `mpv --hwdec=v4l2m2m-copy`。无弹幕/评论/字幕 UI；1080p60 与长时间播放未测 |
+| Firefox 网页直看 | 软解 H.264。实测 480P 时 firefox 主进程 ~190–211% CPU、SoC 71 °C、电池净电流 -137 mA；仅适合 480P/720P 短时，弹幕/评论/推荐流只有网页有 |
+| **mpv + yt-dlp + `v4l2m2m`** | **走 MFC 硬解，默认 BOOT 已固化**（§9）。`/usr/local/bin/bili` 复用 Firefox 登录态取 1080P H.264 DASH 流，`--vo=gpu --hwdec=v4l2m2m-copy`；含画质记忆、播放列表、历史、剪贴板预填弹窗、`bilibili://`/`b23.tv` 关联，播放时自动切 `wisdom-profile video`，见 §20 |
 | MFC 能力边界 | H.264 / HEVC 8-bit 位精确；**HEVC 10-bit 固件不支持**（B 站 HDR/部分高码率 HEVC 是 10-bit，避开）；编码器不可用（无 IDR） |
 | 音频 | 扬声器为降功率模式；外放音量偏小时走耳机/蓝牙 |
 
@@ -56,83 +78,76 @@
 
 ### 1.4 横切（决定“日常能不能用”）
 
-- **无 suspend**：`/sys/power/state` 只有 `disk`；P200.md 记录的实验挂起会 latch PMU，导致下次开机进 "Project Wisdom" 诊断屏、要彻底断电。**待机耗电是当前最大的日常痛点**，且尚未量化。
-- **内存**：两套 zram 配置打架——`target/image/overlay/etc/systemd/zram-generator.conf.d/wisdom.conf`（zstd，min(ram,4096)）与 `wisdom-rootfs` 的 `zram-swap.service`（lz4，2G）。只应留一套（zstd、~1.5–2 G、`vm.swappiness` 调高）。`localsearch`（GNOME 文件索引）、`gnome-software`、chatty、flatpak 后台都在吃常驻。无 OOM 守护。
-- **热/性能档**：76 °C 起 step_wise 节流；`power-profiles-daemon` 在这台机器只是占位（无 platform driver），切档无效。Krita + 视频并发会热。
-- **文档漂移**（小但会误导后续判断）：
-  - `README.md` "What is missing" 仍写"视频无硬解 / Firefox 仅 H.264 软解"，与 P200.md 的 MFC 进展矛盾；
-  - `docs/POWER.md` 仍写"无充电驱动、zram 不存在"；
-  - `apply.sh` 注释写 "Krita: default to Wayland"，实际 wrapper 优先 xcb；
-  - overlay 的 `dconf/local.d/10-wisdom` 是 onboard（XFCE）配置，Phosh 下无用；`policies.json` 见上。
+- **无 suspend**：`/sys/power/state` 只有 `disk`；P200.md 记录的实验挂起会 latch PMU，导致下次开机进 "Project Wisdom" 诊断屏、要彻底断电（initramfs 现已能从脏 journal 恢复，见 wisdom-linux-p200 `3bf9a2b`）。**待机耗电已在 §21 量化**：120 s 自动熄屏后稳定 ~110 mA，开屏 ~336 mA，剩余属常开硬件域。
+- **内存**：已统一为一套 zstd zram（`wisdom-zram-up`，3/4 RAM 封顶 2048 MiB）+ `vm.swappiness=130`；MFC guard 无界循环修复后 `MemAvailable` 恢复 1.5–2.2 GB；屏蔽 localsearch、gnome-software、avahi、geoclue、calls，隐藏 XFCE 托盘 applet（§7、§8、§21）。
+- **热/性能档**：76 °C 起 step_wise 节流；`power-profiles-daemon` 无 platform driver 且 Phosh 0.59 不消费其接口，已由 `wisdom-profile` 接管真实 cpufreq/devfreq 上限（默认 `notes`、Krita 自动 `draw`、bili 自动 `video`），见 §19。
+- **文档漂移**：上述 README / POWER.md / apply.sh / policies.json 的历史矛盾已逐项消除；`wisdom-linux-p200/docs/POWER.md` 顶部已声明充电与 zram 段落为历史状态、`P200.md` 与 `PROGRESS.md` 已对齐当前默认 BOOT 与 initramfs 恢复策略。
 
 ---
 
-## 2. 路线图
+## 2. 路线图（2026-12-30 原始计划）
+
+> 以下各项为当时计划，实际落地与验收结论见 §0 总览及 §7–§21；已完成的条目
+> 在标题后用 **[已完成]** / **[已定]** 标注，避免与现状冲突。
 
 ### P0 — 纯 rootfs / 装包，当天可验证
 
-1. **笔记应用**
+1. **[已完成] 笔记应用**（Xournal++ 已装为主力、rnote 卡顿作备选，见 §7）
    - `pacman -S xournalpp rnote`；先以 **Xournal++** 为主：与 Krita 同走 GTK3/XWayland 路径，笔事件已经过验证；设置里关掉"触摸绘制"即应用级掌托；PDF 批注、分页、录音齐全。
    - **Rnote** 只作备选：GTK4 在 `GSK_RENDERER=cairo` 下画布刷新性能需实测，慢则不用。
    - 验收：同一笔画在 Krita / Xournal++ / Rnote 三处落点与压感曲线一致；Xournal++ 文本工具 + squeekboard 是否弹键盘；切后台再回来不丢笔压。
-2. **B 站硬解路径**
+2. **[已完成] B 站硬解路径**（`bili` 1080P H.264 实测，含画质记忆/历史/列表/弹窗/性能档联动，见 §6、§20）
    - `pacman -S mpv yt-dlp`。
    - 试播：`mpv --hwdec=v4l2m2m-copy --msg-level=vd=v URL`，日志出现 `Using hardware decoding (v4l2m2m-copy)` 即走 MFC；对比 `--hwdec=no` 的 CPU 占用、掉帧（`--stats`）与 SoC 温度。
    - 清晰度：未登录 720P 以内 `yt-dlp -f 'bv*[vcodec^=avc1][height<=720]+ba/b'`；带 `--cookies-from-browser firefox`（或导出 `cookies.txt`）可拿 1080P。优先 `avc1`（H.264）再考虑 `hev1`（8-bit），避开 `dvhe/10-bit`。
    - 写 `/usr/local/bin/bili` + `.desktop`：贴 URL → yt-dlp 取流 → mpv 全屏硬解；支持 `--resume`（mpv watch-later）和搜索关键词走 `yt-dlp "bilisearch:..."`。Phosh 里当"视频"应用。
    - 验证项：1080p30 / 1080p60 / HEVC 8-bit 各播 10 分钟，`dmesg | grep -i mfc` 无 error，`dynamic_used` 不涨，温度 < 76 °C，无音画不同步。
-3. **Firefox 配置重写**
+3. **[已完成] Firefox 配置重写**（软 WebRender + 低内存策略 + uBlock 侧载，见 §1.2、§20）
    - 实测两种组合：A) `gfx.webrender.all=false` + `gfx.webrender.software=true`；B) 保留硬件 WR 看四角花屏是否仍在 162 上复现；把结论写回 `target/image/overlay/etc/firefox/policies/policies.json` 与 README。
    - 降内存：`dom.ipc.processCount=2`、`dom.ipc.processCount.webIsolated=1`、关 Fission 预加载；`browser.cache.disk.capacity` 给 256 MB（eMMC 小）；策略强制装 uBlock Origin（B 站网页省一大截解码/内存）。
    - 触摸：实测滚动、双击缩放、长按菜单；Wayland 原生（默认）还是 `MOZ_ENABLE_WAYLAND=0` 走 XWayland，以实测为准。
-4. **内存**
+4. **[已完成] 内存**（zstd zram 一套 + MFC guard 修复 + 后台精简，见 §7、§8）
    - 删掉 `zram-swap.service`（或删 overlay 的 zram-generator 配置），二选一；zstd、`zram-size` 约 3/4 RAM 封顶 2048 MiB、`vm.swappiness=130`、`vm.watermark_boost_factor=0`。
    - `systemctl --user mask` / disable：`localsearch-3.service`、gnome-software 后台（`gnome-software-service`）、chatty（不用 Matrix 时）；安装 `systemd-oomd` 或 `earlyoom` 并设 `ManagedOOM` 保护 phosh。
    - 验收：Krita + Firefox 两标签页 + mpv 同时在，`free -m` 与 `zramctl` 观察，不触发整机卡死。
-5. **待机功耗量化（先测后改）**
+5. **[已完成] 待机功耗量化（先测后改）**（120 s 自动熄屏 + 六阶段放电对照，见 §21；不做用户态浅休眠）
    - 满电附近，读 `battery/current_now`、`voltage_now`：a) 亮屏 idle；b) `phosh` 熄屏（Power 键）10 分钟；c) 熄屏 + `nmcli radio wifi off`；d) 飞行模式熄屏。得出 mW，再决定做"浅休眠"还是继续推内核 suspend。
    - 纯用户态"浅休眠"候选：熄屏 + 停 Wi-Fi/蓝牙 + 冻结非必要 user 单元（`systemd-run --user --scope` / `systemctl --user freeze` 或 cgroup freezer）+ `cpufreq` powersave；保留内存，唤醒即用。是否比直接 `poweroff`（冷启 ~18 s）划算，用上面的实测数据判定。
-6. **文档去漂移**：README/POWER.md/apply.sh 注释与 P200.md 对齐。
+6. **[已完成] 文档去漂移**：README/POWER.md/apply.sh 注释与 P200.md 对齐（2027-01-02 全量复核）。
 
 ### P1 — 要改 phoc / 系统配置，体验质变
 
-7. **phoc 掌托识别（第三个补丁）**（2026-12-31 已实现为 phoc 0005，见 §17；未加开关，始终生效）
+7. **[已完成] phoc 掌托识别（第三个补丁）**（2026-12-31 已实现为 phoc 0005，见 §17；用户 2027-01-02 确认与三星原厂一致，不加开关，始终生效）
    - 位置：`phoc/seat.c`。跟踪"有 pen 工具处于 proximity 或 tip down"（`wlr_tablet` 的 `tool->proximity` / `BTN_TOUCH`）；进入 proximity 时对已跟踪的 touch 点发 cancel 并丢弃后续 `wl_touch.down/motion/up`，直到全部笔工具离开。
    - 与 0001/0002 同一构建链（`scripts/build-phoc.sh`）；隔离测试可照 PHOSH.md 的 XWayland/XI2 方法做：uinput 笔 + uinput 触摸并发，断言触摸事件被吞。
-   - 风险：笔记 app 里"笔悬停时用另一只手拖画布"会失效——留一个 `gsettings`/环境变量开关，默认开。
-8. **中文输入**
+   - 风险：笔记 app 里"笔悬停时用另一只手拖画布"会失效——**已定：按三星原厂行为，不加开关**。
+8. **[已完成] 中文输入**（fcitx5 拼音 + wvkbd + fcitx5-gtk 候选条，见 §10、§12、§18）
    - 路径 A：`fcitx5` + `fcitx5-chinese-addons` + `fcitx5-gtk`/`fcitx5-qt`，看 phoc 是否支持其所需的 Wayland 输入法协议（text-input-v3 / input-method-v2），候选窗在 1.5x 缩放下的位置需实测；不行则在 phoc 补。
    - 路径 B：给 squeekboard 写中文布局（`/usr/share/squeekboard/keyboards/` 加 yaml，全拼 + 候选条靠 squeekboard 自身能力有限），适合"少打字、多手写"的定位。
    - 路径 C（手写转文字）：暂无成熟 ARM Linux 方案，不列入。
    - 验收：Xournal++ 文本工具 / Firefox 地址栏 / 设置搜索三处能打中文。
-9. **MFC 默认化**
-   - 把 `exynos7885-wisdom-mfc.dts` 的启用项并回默认 `wisdom-sd.dts`（或把默认 BOOT 换成 opt-in 镜像），`s5p-mfc.ko` + `s5p-mfc-v11.fw` 进 rootfs/target；确认空闲时 runtime PM 把 MFC 时钟门掉（对比开/不开 MFC 的 idle 电流）。
-   - 验收：默认开机 `v4l2-ctl --list-devices` 有 decoder；无视频时 `/sys/kernel/debug/pm_genpd`（或 clk summary）MFC 关。
-10. **按场景的功率档**
-    - PPD 在这台机器是空壳：要么给 `power-profiles-daemon` 写一个基于 `wisdom-dvfs`/`wisdom-pen` 的占位 platform driver，要么写个 30 行的 `wisdom-profile` 服务，切三组：`notes`（GPU 上限 500 MHz、A73 上限 1.4 GHz）、`draw`（全速）、`video`（GPU 845 MHz、CPU 不限制）。Phosh 快捷设置能调 PPD 的话可复用其 UI。
-    - 自动亮度：把 `iio-sensor-proxy` 的 light 接到 gsd-power ambient（`org.gnome.settings-daemon.plugins.power ambient-enabled=true`），或 phosh 自带自动亮度开关，实测 40–45 lux 基线下是否可用。（2026-12-31 核实：Phosh 0.59 自带分桶自动亮度直接可用，见 §14）
+9. **[已完成] MFC 默认化**（0023 并入默认 `exynos7885-wisdom-sd.dts`，实际部署 BOOT 使用无 `iommus` 的有效 DT + guard 修复模块，默认开机 `/dev/video0=s5p-mfc-dec`；见 §9 与 wisdom-linux-p200 `P200.md`）
+10. **[已完成] 按场景的功率档**（`wisdom-profile` 接管 `net.hadess.PowerProfiles`，按 §19 实测四档；Phosh 0.59 不消费 PPD 接口，改为应用自动切 + 应用网格「性能档」图标）
+    - 自动亮度：**[已完成]** Phosh 0.59 自带分桶自动亮度 + `phosh` 0005 claim 稳健性补丁，见 §14、§16。
 11. **横竖屏**
     - Phosh 自带自动旋转开关；检查 `iio-sensor-proxy` 只凭加速度计翻转是否足够稳，必要时加"仅笔记 app 横屏"的固定旋转策略（`wlr-randr`/phoc output transform）。
 
 ### P2 — 内核级，高风险
 
-12. **suspend**：P200.md 的 `pm_test` 已到 `core` 失败；失败会 latch PMU 需彻底断电。要做就先把 `enter_sleep` 的 CPU0 断电序列与 `exynos-cpuidle` 解耦，并在 QEMU 上跑通再上机。近期不建议。
-13. **cpuidle（Exynos CPU idle v2）**：即使不做 suspend，正确的 idle 状态也能显著降待机功耗，且失败模式比 suspend 温和；比 suspend 更值得先碰，但仍是内核工作。
-14. 相机 ISP、GNSS：与定位无关，不做。
+12. **[不做] suspend**：P200.md 的 `pm_test` 已到 `core` 失败；失败会 latch PMU 需彻底断电。要做就先把 `enter_sleep` 的 CPU0 断电序列与 `exynos-cpuidle` 解耦，并在 QEMU 上跑通再上机。
+13. **[暂不做] cpuidle（Exynos CPU idle v2）**：§21 实测显示软件侧对熄屏底电流无影响、剩余 ~110 mA 属常开硬件域，做 cpuidle port 风险大于收益，暂不碰。
+14. **[不做] 相机 ISP、GNSS**：与定位无关。
 
 ---
 
-## 3. 建议顺序
+## 3. 建议顺序（历史）
 
-1. P0-1/2/3/4（装包 + 配置，全部可在平板在线时一次会话内做完并实测）；
-2. P0-5 拿到功耗数字，决定"浅休眠"还是直接推 P2-13；
-3. P1-7 掌托、P1-8 中文输入（这两项是"笔记为主"定位下最影响手感的两件事）；
-4. P1-9 MFC 默认化 + P1-10 功率档；
-5. P2 视功耗数据再定。
+已被 §0 当前状态与 §7–§21 的实际执行顺序取代，仅保留当时的决策脉络。
 
-## 4. 现有约束备忘
+## 4. 现有约束备忘（2027-01-02 更新）
 
-- 平板 IP `192.168.8.210:22`（离线时 `Connection timed out`）。
+- 平板 Wi-Fi 地址 `192.168.9.133:22`（`alarm`/`alarm`； DHCP 会变，失联时先在 `192.168.9.0/24` 扫 22 端口）。若 SSH 不通但 USB 线连着，Windows 的 `COM23`（SPRD U2S Diag，115200）是 root 串口；注意平板连着 USB 时 fuel gauge 为 `Charging`，测真实待机放电需拔 USB 并用 `wisdom-power-idle-log` 本机记录（§21）。
+- 不要在平板上读取 `/sys/kernel/debug/clk/clk_summary`、`pm_genpd_summary`、`regulator_summary` 等聚合文件，曾导致内核卡死；电流/频率采样只用 `wisdom-power-probe` 的小文件。
 - 序列号/密钥不入库；rootfs 改动走 `wisdom-rootfs` 的 `apply.sh` + `files/`，overlay 侧走 `wisdom-linux-p200/target/image/overlay/`，两边保持一致（见 README）。
 - 任何重刷 BOOT 前先备份分区（TUTORIAL）。
 
@@ -229,7 +244,11 @@
   SoC **71 °C**（节流线 76 °C），电池净电流 **-137 mA**（500 mA USB 供电下仍从电池抽）。
   → 网页端只适合 480P/720P 短时；1080P 用 `bili`。
 
-### 仍未解决 / 待办
+### 仍未解决 / 待办（2026-12-30 当时的状态，均已推进）
+
+> 以下两条为当时未定位项：**1.3 GB 内存缺失已在 §8 定位并修复**（MFC guard
+> 无界循环 → 8 MiB 预算上限），**待机功耗已在 §21 量化并处理**（120 s 自动
+> 熄屏 + 六阶段放电对照）。保留原文仅为排查脉络。
 
 - **待机功耗**：USB 500 mA 供电、电量 100% 浮充时 idle 电池电流 0~2.4 mA 抖动，
   推不出整机功耗；需拔掉充电器在电池上按 §2 P0-5 三档测。
@@ -279,7 +298,7 @@
 - 实测效果：应用并重启会话后可用内存 0.20→0.32 GB 提升到 ~0.48–0.59 GB，
   swap 用量从 0.5–0.9 GB 降到 ~0.33 GB，blueman/calls/chatty/evolution/goa 全部
   不再自启，稳态 CPU 99% idle。
-- 未动 ibus（Phosh 输入法走 portal.IBus；目前无中文引擎不影响手写）。
+- 当时未动 ibus（Phosh 输入法走 portal.IBus；后续中文输入改由 fcitx5 + wvkbd 解决，见 §10、§12、§18）。
 
 ### 仍可做（偏好改动，未默认）
 
@@ -287,9 +306,10 @@
 - 输出缩放 1.5→1.25：`wlr-randr --output DSI-1 --scale 1.25`，像素量少 ~30%
   （界面会变小）；或 `gsettings set org.gnome.desktop.interface
   enable-animations false` 去掉 Phosh 过渡动画。
-- **根本解仍缺**：§6 的 1.3 GB 内存缺失未定位。实测重载 `s5p_mfc` 每次新增
-  22 条 dma-coherent vmap，其它 `wisdom_*` 模块重载不涨；boot 时如何爆到
-  392k 条目仍未查清，找到即可再拿回约 1.3 GB。
+- **根本解仍缺（当时）**：§6 的 1.3 GB 内存缺失当时未定位；**已在 §8 查清并
+  修复为 `s5p_mfc_guard_cma_below_base()` 无界循环**（加 8 MiB 预算上限），
+  `MemAvailable` 恢复到 1.5–2.2 GB。重载 `s5p_mfc` 每次新增 22 条
+  dma-coherent vmap，其它 `wisdom_*` 模块重载不涨，是当时的关键线索。
 
 ---
 

@@ -38,13 +38,17 @@ wayland-utils).
 - `onboard` from the XFCE image starts in Phosh because the session name is
   `Phosh:GNOME` and the autostart file says `OnlyShowIn=GNOME;Unity;MATE;`.
   It crashes in GTK3 (SIGSEGV), so `/etc/xdg/autostart/onboard-autostart.desktop`
-  gets `Hidden=true`; squeekboard is the on-screen keyboard in Phosh.
+  gets `Hidden=true`. With fcitx5 as the IM module, squeekboard no longer
+  pops up either (GTK apps stop creating text-input); the OSK is the patched
+  `wvkbd-mobintl` driven by `wisdom-osk` / `wisdom-osk-daemon`, with a
+  full-width fcitx5 candidate strip on top (see `docs/DAILY-USE.md` §18).
 - `gnome-backgrounds` (the default `adwaita-l.jxl` / `blobs-d.svg` are
   referenced by gsettings), `rtkit` (RTKit errors in pipewire/wireplumber and
   xdg-desktop-portal), `gnome-keyring` (secrets for Chatty etc.) and
-  `packagekit` belong to the image. `power-profiles-daemon` is installed for
-  the quick-settings power mode, although on this kernel its platform driver
-  is only the placeholder and the mode has no effect yet.
+  `packagekit` belong to the image. On this kernel `power-profiles-daemon`
+  has no platform driver and Phosh 0.59 does not consume its D-Bus interface,
+  so `apply.sh` masks it and `wisdom-profile` provides real scenario DVFS caps
+  (`notes` / `draw` / `video` / `lite`, see `docs/DAILY-USE.md` §19).
 - `gnome-software` on Arch is built without the PackageKit plugin and loads
   the flatpak and fwupd plugins dynamically. With `flatpak` (plus `ostree`
   and `composefs`) installed and the `flathub` remote added
@@ -174,8 +178,8 @@ wayland-utils).
   and the two `height-request` values in `ui/home.ui` to 30; the visible
   pill is still the 150x15 CSS background, so only the touch zone grows.
   Build with `scripts/build-phosh.sh` (tag `v0.59.0`), which applies patches
-  0001 and 0002, installs the result as `/usr/lib/phosh/phosh` and keeps the
-  distro binary as `/usr/lib/phosh/phosh.orig-panfrost`.
+  0001–0005, installs the result as `/usr/lib/phosh/phosh` and keeps the
+  distro binary as `/usr/lib/phosh/phosh.orig`.
 - **Top/bottom bar taps.** `patches/phosh/0002-phosh-0.59.0-touch-bar-taps.patch`
   stops the drag-surface gesture filter from swallowing short taps on the
   top and bottom bars (which previously made tapping the status bar or
@@ -184,17 +188,17 @@ wayland-utils).
   starts in the bottom 32 px strip so taps inside the panel do not dismiss it.
   Isolated Phosh tests cover bottom-bar tap opening the overview, top-bar
   tap toggling quick settings and the long-press OSK behaviour.
-- **Closing the on-screen keyboard.** Long-press the bottom bar (the
-  powerbar pill): phosh's `on_powerbar_pressed` toggles the OSK through
-  `sm.puri.OSK0.SetVisible()`. Verified: the first long-press shows
-  squeekboard, the second hides it. On the command line the same preference
-  is `gdbus call --session --dest sm.puri.OSK0 --object-path /sm/puri/OSK0
-  --method org.freedesktop.DBus.Properties.Get sm.puri.OSK0 Visible`
-  (`sm.puri.OSK0.SetVisible false` to hide). Run it as `alarm` with
-  `XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0
-  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus`; under `sudo` the
-  bus variables are lost. `SetVisible` is only a preference: a focused text
-  field can raise squeekboard again.
+- **Showing / hiding the on-screen keyboard.** The OSK is no longer
+  squeekboard: `wisdom-osk-daemon` watches fcitx5 `InputContext1`
+  FocusIn/FocusOut/DestroyIC/Reset on the session bus and starts/stops
+  `/usr/local/bin/wisdom-osk` (a patched `wvkbd-mobintl`, 4-row Android-style
+  layout). Tapping a text field pops it; tapping away or pressing the
+  keyboard's `Hide` key hides it and removes `WISDOM_OSK_STATE`, which turns
+  the fcitx5 GTK candidate window back to cursor-following. Phosh's legacy
+  `sm.puri.OSK0.Visible` preference still exists but is not the OSK; run
+  session-bus gdbus calls as `alarm` with `XDG_RUNTIME_DIR=/run/user/1000
+  WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus`
+  (under `sudo` those variables are lost). See `docs/DAILY-USE.md` §18.
 - The touch coordinate mapping (Xwayland and Wayland) was verified with a
   uinput virtual touchscreen matching the panel's portrait axes
   (`RAWX 0..1199`, `RAWY 0..1919`). Xwayland reports the same logical
@@ -224,8 +228,10 @@ wayland-utils).
     `QT_XCB_TABLET_LEGACY_COORDINATES=1` makes Qt use the event's own
     root/event coordinates, which Xwayland already reports consistently with
     pointer events. The wrapper exports it whenever `QT_QPA_PLATFORM=xcb`.
-    Verified: stroke centroid lands on the pen's physical position
-    (x≈926, y≈644 on a 1920×1200 screen for a pen at 930,650).
+  Verified: stroke centroid lands on the pen's physical position
+  (x≈926, y≈644 on a 1920×1200 screen for a pen at 930,650).
+  - The wrapper also switches `wisdom-profile` to `draw` (full GPU/CPU
+    ceilings) while Krita runs and restores the previous profile on exit.
   - XInput2 stylus reports pressure 0..65535 and tilt; `xinput list` shows
     `xwayland-tablet stylus:55`. The touch device `xwayland-touch:55` needs
     no such workaround (verified root coordinates 639.99,447.99 for the
