@@ -66,7 +66,7 @@ install -m 644 "$here/files/etc/X11/xorg.conf.d/11-wisdom-fallback.conf" \
 install -m 644 "$here/files/etc/xdg/autostart/onboard-autostart.desktop" \
 	/etc/xdg/autostart/onboard-autostart.desktop
 
-for u in NetworkManager lightdm sshd bluetooth zram-swap avahi-daemon; do
+for u in NetworkManager lightdm sshd bluetooth zram-swap; do
 	[ -f "/etc/systemd/system/$u.service" ] ||
 		[ -f "/usr/lib/systemd/system/$u.service" ] ||
 		continue
@@ -198,6 +198,14 @@ if [ "$lean" = 1 ]; then
 		"$here/files/etc/xdg/autostart/sm.puri.Chatty-daemon.desktop" \
 		/etc/xdg/autostart/sm.puri.Chatty-daemon.desktop
 fi
+
+# mDNS discovery and geolocation have no role on a notes/drawing tablet (no
+# printer, no GNSS); mask the daemons instead of keeping them resident.
+for u in avahi-daemon.service geoclue.service; do
+	[ -f "/usr/lib/systemd/system/$u" ] || continue
+	systemctl mask "$u" >/dev/null 2>&1 || true
+	systemctl stop "$u" >/dev/null 2>&1 || true
+done
 
 # A running user manager (kept alive by ssh sessions) caches unit files:
 # reload it so new masks apply without a reboot.

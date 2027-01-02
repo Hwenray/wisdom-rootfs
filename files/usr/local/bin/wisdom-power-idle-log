@@ -61,6 +61,21 @@ runuser -u alarm -- env XDG_RUNTIME_DIR=/run/user/1000 \
 	--object-path /org/gnome/ScreenSaver \
 	--method org.gnome.ScreenSaver.SetActive true >/dev/null 2>&1 || true
 
+# USB power masks the real drain (fuel gauge reads Charging). Wait for the
+# user to unplug USB, then start phase timing from the first discharge sample.
+printf '# waiting for Discharging (unplug USB)\n' >> "$LOG"
+waited=0
+while [ "$(cat /sys/class/power_supply/battery/status 2>/dev/null)" != Discharging ]; do
+	sleep 2
+	waited=$((waited + 2))
+	if [ "$waited" -ge 900 ]; then
+		printf '# timeout waiting for discharge\n' >> "$LOG"
+		exit 0
+	fi
+done
+t0=$(date +%s)
+printf '# discharge started: %s\n' "$(date '+%F %T')" >> "$LOG"
+
 phase baseline
 rfkill block wifi >/dev/null 2>&1 || true
 phase nowifi

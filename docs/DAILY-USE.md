@@ -1055,3 +1055,29 @@ false，拿笔即回会话），`apply.sh` 安装并 `glib-compile-schemas`，�
 结束时自动恢复 Wi-Fi/BT/iio-sensor-proxy/notes；由 `systemd-run` 启动，
 拔 USB 后仍在本机记录，插回 USB 后经串口读取并分析。
 
+**上机实测（21:47:34 拔线，276 s，每阶段 15 个样本，median 放电电流）：**
+
+| 阶段 | 中位 | 最小–最大 | 结论 |
+|---|---|---|---|
+| baseline（熄屏，Wi-Fi/BT 开，notes） | 131.8 mA | 109.4–441.4 | 拔线瞬间唤醒造成高尖峰 |
+| nowifi（关 Wi-Fi） | 111.3 mA | 106.7–179.2 | Wi-Fi 约省 20 mA |
+| nobt（再关 BT） | 111.8 mA | 104.2–165.8 | 蓝牙无显著差异 |
+| nosensor（停 iio-sensor-proxy） | 111.3 mA | 106.9–159.4 | 传感器代理无显著差异 |
+| lite（切 lite 档） | 112.1 mA | 104.7–203.1 | DVFS 上限对熄屏底电流无影响 |
+| restore（恢复 Wi-Fi/BT/notes） | 169.4 mA | 110.8–355.0 | 恢复联网瞬间尖峰 |
+
+稳定熄屏底电流 **~110–112 mA**（3.8 V ≈ 0.42 W，4200 mAh 理论约 38 h）；
+屏幕常亮约 336 mA（约 12.5 h），所以 `idle-delay` 0→120 s 是最大单点收益
+（熄屏省去 ~220 mA 的显示/合成开销）。熄屏时 `bl_power=4` 背光已断电，
+`brightness=103` 只是保存值，不是亮着。
+
+软件侧（蓝牙、传感器代理、DVFS 档位）对熄屏底电流基本无贡献（±1 mA），
+剩余 ~110 mA 来自常开硬件域：DECON/显示面板、PMIC rails、以及无 suspend /
+无 Exynos CPU idle v2 的 CPU 空闲态（见 `wisdom-linux-p200/docs/POWER.md`
+§7–§8）；要继续降只能做内核级 cpuidle port，风险比收益高，暂不动。
+Wi-Fi 的 ~20 mA 是联网必要成本，暂不牺牲连接稳定性去开 aggressive powersave。
+
+顺手屏蔽两个无定位/无打印场景的常驻服务：`avahi-daemon.service` 与
+`geoclue.service`（`apply.sh` 同步固化），`systemctl --failed` 为空，
+`MemAvailable ≈ 1.54 GB`。
+
