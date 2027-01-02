@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal (touch)
+Name[zh_CN]=终端（触摸滚动）
+Comment=GTK3 terminal whose touch swipe scrolls (GNOME Console / kgx uses VTE4, which does not)
+Comment[zh_CN]=触摸上滑可滚动的 GTK3 终端（GNOME 控制台 kgx 的 VTE4 触摸滚动有上游缺陷）
+Exec=xfce4-terminal
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupNotify=true

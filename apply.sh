@@ -95,6 +95,9 @@ install -m 755 "$here/files/usr/local/bin/krita" /usr/local/bin/krita
 # player in Firefox is software H.264 only. Remembered quality, history,
 # playlists and clipboard prefill live in ~/.config/bili and ~/.local/state/bili.
 install -m 755 "$here/files/usr/local/bin/bili" /usr/local/bin/bili
+ln -sf bili /usr/local/bin/bilibili
+install -m 644 "$here/files/usr/share/applications/wisdom-terminal.desktop" \
+	/usr/share/applications/wisdom-terminal.desktop
 install -d /usr/share/applications
 install -m 644 "$here/files/usr/share/applications/bili.desktop" \
 	/usr/share/applications/bili.desktop

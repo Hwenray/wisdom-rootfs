@@ -1139,3 +1139,31 @@ Wi-Fi 的 ~20 mA 是联网必要成本，暂不牺牲连接稳定性去开 aggre
   防止后续配置漂移），保证 Phosh/Wayland 下触摸滚动、双击缩放与长按菜单可用；
   真机手势体验待用户验收。
 
+---
+
+## 23. 终端触摸滚动与 Hide 后键盘回弹（2027-01-02 23:45）
+
+用户反馈：在当前界面（GNOME Console / `kgx` 终端）**无法上滑**，按键盘 Hide
+隐藏后也不行，系统又"检测到终端"把键盘弹了回来。
+
+- **根因（上游 bug）**：GNOME Console 用 VTE4。VTE 的
+  `Widget::gesture_click_pressed` 在 bubble 阶段抢占每次按下的手势序列，父级
+  `GtkScrolledWindow` 的 capture-phase 拖动/平移手势被拒绝，所以触摸屏上
+  手指上滑**不会滚动终端内容**（GNOME GitLab `vte#2964`，被引用的
+  `console#451`、`ptyxis#567` 同源）。触摸因此被当成一次点击 →
+  fcitx 收到 `Reset` → `wisdom-osk-daemon` 把刚被 Hide 的键盘重新弹回，
+  正好解释"上滑无效 + Hide 后又弹键盘"。
+- **修复 1：触摸可用的终端**：系统已装 `xfce4-terminal 1.2.0`（GTK3 + VTE3，
+  GTK3 的滚动容器能处理触摸拖动）。新增
+  `files/usr/share/applications/wisdom-terminal.desktop`（应用网格「终端（触摸滚动）」），
+  `apply.sh` 安装；`kgx` 保留不动。
+- **修复 2：`wisdom-osk-daemon` 的 Hide 冷却**：检测到 wvkbd 在仍有焦点上下文的
+  情况下自行退出（即用户按了 Hide）后，`DISMISS_GRACE=0.8 s` 内忽略残余的
+  `Reset`/`FocusIn`，不再立刻把键盘弹回；冷却期过后主动点击文本区仍正常弹回。
+  修复版 daemon 已部署并重启（`systemd-run --user --unit=wisdom-osk-daemon`）。
+- **顺带**：`/usr/local/bin/bilibili` 符号链接到 `bili`（终端里输
+  `bilibili` 也能用；之前用户输入 `bilibili` 得到"未找到命令"）。从应用网格
+  直接点「哔哩哔哩」仍是最省事的入口（剪贴板预填 + 历史）。
+- 实测：新版 daemon 运行中；`xfce4-terminal` 能从会话启动并全屏显示。
+  xfce4-terminal 的触摸上滑滚动与 Hide 冷却行为待用户手指验收。
+
