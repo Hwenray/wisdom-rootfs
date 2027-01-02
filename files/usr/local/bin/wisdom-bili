@@ -45,10 +45,43 @@ POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6)
 
 BV_RE = re.compile(r"^(?:BV|bv)([0-9A-Za-z]{10})$")
 URL_RE = re.compile(r"^(https?://|b23\.tv/)")
+_BILI_COOKIE = None
 
 
-def api(url, timeout=12):
-    req = urllib.request.Request(url, headers=HEADERS)
+def bili_cookie():
+    """buvid3/buvid4 device cookies; the search API returns HTTP 412 without them."""
+    global _BILI_COOKIE
+    if _BILI_COOKIE is not None:
+        return _BILI_COOKIE
+    path = os.path.join(CACHE, "cookies.json")
+    try:
+        with open(path) as f:
+            _BILI_COOKIE = json.load(f).get("cookie", "")
+        if _BILI_COOKIE:
+            return _BILI_COOKIE
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        d = api("https://api.bilibili.com/x/frontend/finger/spi", with_cookie=False)
+        data = d.get("data") or {}
+        if data.get("b_3"):
+            _BILI_COOKIE = "buvid3=%s; buvid4=%s" % (data.get("b_3", ""),
+                                                    data.get("b_4", ""))
+            os.makedirs(CACHE, exist_ok=True)
+            with open(path, "w") as f:
+                json.dump({"cookie": _BILI_COOKIE}, f)
+    except Exception:  # noqa: BLE001
+        pass
+    return _BILI_COOKIE or ""
+
+
+def api(url, timeout=12, with_cookie=True):
+    h = dict(HEADERS)
+    if with_cookie:
+        ck = bili_cookie()
+        if ck:
+            h["Cookie"] = ck
+    req = urllib.request.Request(url, headers=h)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
@@ -210,6 +243,9 @@ class BiliWindow(Gtk.Window):
             try:
                 data = api("https://api.bilibili.com/x/web-interface/popular"
                            "?ps=20&pn=1")
+                if data.get("code") not in (0, None):
+                    raise RuntimeError("%s (code %s)" % (
+                        data.get("message") or "error", data.get("code")))
                 items = items_from_popular(data)
                 GLib.idle_add(self.set_items, items)
             except Exception as e:  # noqa: BLE001
@@ -225,7 +261,13 @@ class BiliWindow(Gtk.Window):
                        "?search_type=video&page=1&keyword=" +
                        urllib.parse.quote(query))
                 data = api(url)
+                if data.get("code") not in (0, None):
+                    raise RuntimeError("%s (code %s)" % (
+                        data.get("message") or "error", data.get("code")))
                 items = items_from_search(data)
+                if not items:
+                    GLib.idle_add(self.status.set_text, "没有找到「%s」" % query)
+                    return
                 GLib.idle_add(self.set_items, items)
             except Exception as e:  # noqa: BLE001
                 GLib.idle_add(self.status.set_text, "搜索失败: %s" % e)
@@ -328,7 +370,10 @@ class BiliWindow(Gtk.Window):
         self.on_entry(self.entry)
 
     def play(self, target):
-        self.hide()
+        # Keep the list window up while yt-dlp resolves the streams; mpv's
+        # fullscreen window covers it once video starts. Hiding the window
+        # first made the screen flash to the desktop for a couple of seconds.
+        self.status.set_text("正在解析并启动播放…")
         while Gtk.events_pending():
             Gtk.main_iteration()
         err = ""
@@ -343,7 +388,6 @@ class BiliWindow(Gtk.Window):
         except Exception as e:  # noqa: BLE001
             err = str(e)
         self.entry.set_text("")
-        self.show_all()
         self.load_history()
         if err:
             self.status.set_text("播放失败: " + err)

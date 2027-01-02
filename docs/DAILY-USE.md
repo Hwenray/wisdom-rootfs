@@ -1183,8 +1183,9 @@ Wi-Fi 的 ~20 mA 是联网必要成本，暂不牺牲连接稳定性去开 aggre
 - 数据源（平板实测 code 0，无需登录）：热门 `api.bilibili.com/x/web-interface/popular?ps=20&pn=1`；
   搜索 `api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=...&page=1`
   （标题中的 `<em class="keyword">` 会清理）。1080P 仍复用 `bili` 的 Firefox cookie。
-- 交互：点行 → 隐藏窗口 → `subprocess.run([bili, url])` 全屏硬解播放 → 播完重新
-  显示列表并刷新「最近播放」；启动时焦点给列表而不是搜索框，**不会自动弹键盘**。
+- 交互：点行 → 列表窗口保留并显示\"正在解析并启动播放…\" → `subprocess.run([bili, url])`
+  全屏硬解播放（mpv 窗口覆盖列表）→ 播完直接回落列表并刷新「最近播放」；
+  失败时状态栏显示错误；启动时焦点给列表而不是搜索框，**不会自动弹键盘**。
 - 上机实测（23:56–23:57）：热门 20 条、封面全部加载、标题/UP主/时长/播放量正常，
   底部「共 20 条」，无键盘自动弹出。
 - `bili` 仍保留 `--quality`、`-p`、`--history` 与 URL 命令行用法；`/usr/local/bin/bilibili`
@@ -1218,5 +1219,35 @@ Wi-Fi 的 ~20 mA 是联网必要成本，暂不牺牲连接稳定性去开 aggre
     空参数（如桌面入口 `%u` 展开为空串）也打开列表而不是把空 URL 交给 `bili`。
 - 重新部署 `wisdom-bili`、`bili`、`bili.desktop` 并用 `gtk-launch bili` 验证进程存活、
   无 app-id 告警；错误路径 `BV0000000000` 验证回退与报错正常。
+
+**24.4 点视频闪一下与搜索 412（2027-01-03 00:20）**
+- 用户反馈：点视频会"闪退一下然后才进视频"。根因：`wisdom-bili` 的 `play()` 先
+  `self.hide()` 再跑 `bili`（yt-dlp 解析约 2–4 s），期间露出 Phosh 桌面/黑屏。
+  修复：不再隐藏列表窗口，改为状态栏显示\"正在解析并启动播放…\"并刷新一次事件循环，
+  mpv 窗口起来后自然盖住；mpv 退出后列表原样在下面。已部署，重启前端生效。
+- 截图复核时发现搜索栏报 `搜索失败: HTTP Error 412: Precondition Failed`：
+  B站搜索 API 现在要求 `buvid3`/`buvid4` 设备 cookie。修复：`wisdom-bili` 先请求
+  `api.bilibili.com/x/frontend/finger/spi` 取 b_3/b_4，缓存到
+  `~/.cache/wisdom-bili/cookies.json`，之后 `api()` 与封面请求统一带
+  `Cookie: buvid3=...; buvid4=...`；热门/搜索也会检查 JSON `code` 并显示错误。
+  实测 `porter robinson` 搜索返回 code 0、20 条。
+
+---
+
+## 25. 开源 Linux B站客户端调研与实测（2027-01-03 00:20）
+
+用户问\"这是不是重复造轮子，有没有开源的 Linux 客户端\"。调研 + 本机实测：
+
+| 项目 | 技术栈 / 许可 | Linux ARM64 | 本机实测 | 结论 |
+|---|---|---|---|---|
+| `wisdom-bili` + `bili`（自研） | Python/GTK3 列表 + yt-dlp + mpv | 本机 | 热门/搜索/历史/播放全通，MFC `v4l2m2m-copy` 硬解 | 目前唯一可靠触屏 + 硬解方案，薄壳（~380 行） |
+| **GiliGili** (mengdehong) | Rust GPUI + libmpv，MIT，v0.2.0 | 有 arm64 AppImage（38.6 MB） | `APPIMAGE_EXTRACT_AND_RUN=1` **能运行**：推荐页封面/标题正常加载，RSS ≈ 187 MB，仅一条 Mesa panfrost AFBC warning；但桌面 4 列小触点布局、打开即触发 OSK 遮半屏 | 最轻的现成候选；触屏手感与播放硬解（二进制含 `hardware-decode`/`hwdecoptions`）待实测；AppImage 留在 `/home/alarm/Downloads/giligili/` |
+| **wiliwili** (xfangfang) | C++/SDL2 + libmpv，GPL-3.0，触屏/手柄优先，AUR 含 aarch64，低画质解码 | v1.6.0 有 aarch64 flatpak（gl/gles2）与 switchroot-ubuntu AppImage | 该 AppImage 在本机**直接退出**（日志 `NvRm init failed`/`nvbuf_utils`，是 Tegra/switchroot 专用包） | 功能/触屏最对口，但需装 flatpak 或从源码编译（GLES2/3）；未验证 |
+| **bilibili-linux** (msojocs) | 官方客户端 Electron 移植，MIT，arm64 deb/AppImage | 有 | 未装 | 功能最全但 Electron 重；硬解仅 VA-API，本机没有 → 软解，不适合 3 GB 日常 |
+| BiliSail 哔帆 | Flutter + media_kit | 仅 Linux x64 | — | 架构不符 |
+| bbhouse-qt / Bili-Space / bilimini | Qt+mpv / WebKitGTK / PySide6 | 无 ARM64 包或无内置播放器 | — | 不适合 |
+
+结论：自研部分只是触屏壳 + MFC 硬解封装，不算重复造完整客户端；若要换现成客户端，
+先实测 **GiliGili**（能跑、最轻），不行再考虑 **wiliwili** 源码编译（触屏设计最好，mpv 后端可配 `hwdec=v4l2m2m-copy`）。
 
 
