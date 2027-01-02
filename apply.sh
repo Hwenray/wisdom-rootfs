@@ -162,6 +162,9 @@ if id alarm >/dev/null 2>&1; then
 	install -m 600 "$here/files/etc/fcitx5/classicui.conf" \
 		"$home/.config/fcitx5/conf/classicui.conf"
 	chown -R alarm:alarm "$home/.config/fcitx5"
+	install -d "$home/.config/mpv"
+	install -m 644 "$here/files/etc/mpv/input.conf" "$home/.config/mpv/input.conf"
+	chown -R alarm:alarm "$home/.config/mpv"
 fi
 
 # Free RAM on the 3 GiB tablet: GNOME's file indexer (localsearch) and the

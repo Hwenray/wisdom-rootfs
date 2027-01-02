@@ -229,7 +229,8 @@ ytdlp() {
 fmt="bv*[vcodec^=${QUALITY}][height<=${MAXH}]+ba/bv*[height<=${MAXH}]+ba/b"
 
 mpv_args() {
-	set -- --vo="$VO" --hwdec="$HWDEC" --referrer="$REFERER"
+	set -- --vo="$VO" --hwdec="$HWDEC" --referrer="$REFERER" \
+	--input-builtin-dragging=no
 	if [ "${BILI_DEBUG:-0}" = 1 ]; then
 		set -- "$@" --msg-level=vd=v
 	fi

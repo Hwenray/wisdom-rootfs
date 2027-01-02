@@ -41,6 +41,8 @@ The image tarballs themselves are 1.1–1.9 GB and are not stored in git.
   `wisdom-profile` D-Bus interface on the system bus.
 - `files/usr/share/glib-2.0/schemas/90-wisdom.gschema.override` — 120 s
   automatic screen blanking (shipped default was `idle-delay=0`, i.e. never).
+- `files/etc/mpv/input.conf` — tap to pause/resume, double tap for fullscreen,
+  wheel volume/seek; installed to alarm's `~/.config/mpv/` and used by `bili`.
 - `packages/pacman-Q.txt` — full `pacman -Q` snapshot from the tablet
   (2026-12-23, 869 packages).
 - `packages/pacman-Qqe.txt` — explicitly installed packages.

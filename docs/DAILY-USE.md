@@ -24,7 +24,7 @@ MFC（见 §9）与 120 s 自动熄屏（见 §21）。
 | S Pen / 掌托 | phoc 0001–0005：非手写 app 笔转触摸回退、手写 app 走 tablet-v2、笔 proximity 期间掌托抑制（与三星原厂一致，不加开关） | §17 |
 | 自动亮度 / 旋转 | VEML3328 → `iio-sensor-proxy` → Phosh 9 档分桶（phosh 0005 修复 claim 偶发失效）；LIS2DS12 → Phosh 自动旋转四方向实测 | §14–§16 |
 | 相机 | `wisdom-camera`（V4L2 BA10 GRBG，软件双线性去马赛克 + AWB/AE，最近邻预览缩放，~10 fps，JPEG 拍照，前后摄切换）；GNOME Camera/Webcamoid 仍不可用 | §13 |
-| B 站 / Firefox | `bili` 用 MFC `v4l2m2m-copy` 播 1080p H.264；画质记忆、播放列表、历史、剪贴板预填 GTK 弹窗、`bilibili://`/`b23.tv` MIME 关联；Firefox 软 WebRender + 进程/缓存/内存/自动播放策略 + 侧载 uBlock | §6、§20 |
+| B 站 / Firefox | `bili` 用 MFC `v4l2m2m-copy` 播 1080p H.264；画质记忆、播放列表、历史、剪贴板预填 GTK 弹窗、`bilibili://`/`b23.tv` MIME 关联、mpv 触控绑定；Firefox 软 WebRender + 进程/缓存/内存/自动播放/触控策略 + 侧载 uBlock | §6、§20、§22 |
 | 场景性能档 | `wisdom-profile`：默认 `notes`（GPU 450 / A73 1352 / A53 1144 MHz）、Krita 自动 `draw`、bili 自动 `video`、应用网格「性能档」手动循环；四档实测 | §19 |
 | 待机功耗 | `idle-delay` 0→120 s 自动熄屏（最大收益，熄屏省 ~220 mA）；稳定熄屏 ~110 mA、开屏 ~336 mA；Wi-Fi ~20 mA；软件服务/DVFS ±1 mA；剩余属常开硬件域，不做内核 cpuidle/suspend | §21 |
 
@@ -1100,4 +1100,42 @@ Wi-Fi 的 ~20 mA 是联网必要成本，暂不牺牲连接稳定性去开 aggre
 顺手屏蔽两个无定位/无打印场景的常驻服务：`avahi-daemon.service` 与
 `geoclue.service`（`apply.sh` 同步固化），`systemctl --failed` 为空，
 `MemAvailable ≈ 1.54 GB`。
+
+---
+
+## 22. 充电、mpv 触控与 Firefox 触控偏好（2027-01-02 23:00–23:40）
+
+**22.1 Type-C 充电 / PD 协商**
+- 实测（COM23 串口，`/sys/class/power_supply/`）：`s2mu004-charger` 报
+  `POWER_SUPPLY_INPUT_CURRENT_LIMIT=500000`、`CONSTANT_CHARGE_CURRENT_MAX=450000`、
+  `usb_type=[C]`，fuel gauge 充电电流 446–459 mA @ 3.897 V，电量 46%。
+  说明当前接的是**非 PD 的 500 mA Type-C 源**，慢充来自供电端而非驱动故障。
+- 此前每次插拔都有 3 次 `PD sink attached without contract, sent Hard Reset`，
+  会把 VBUS 反复拉低，是 USB 口"插拔才恢复"的直接原因。`wisdom-charger.c`
+  在 Hard Reset 条件增加 `!c->rp_level`：当 Rp 探测已确认是 500 mA 非 PD 源时
+  跳过无意义的 Hard Reset（PD 源仍照常握手）。构建机重编模块
+  （md5 `0bbfe464501bf5945c77fa8cd3761e4b`），平板备份旧模块后重载并永久安装到
+  `/lib/modules/6.18.65-wisdom+/extra/wisdom-charger.ko`；重载后日志只剩一次
+  `PD status`，不再有 Hard Reset，限流仍 500000 µA、充电 459 mA。
+- 真正的快充需换 **PD 或 5 V/1.5 A 以上的充电头与完整 C-to-C 线**，验收看
+  `input_current_limit` 变为 1500000/2500000 或 dmesg 出现 `PD PS_RDY, input limit`。
+
+**22.2 mpv / bili 触控绑定**
+- 新增 `files/etc/mpv/input.conf`（`apply.sh` 安装到
+  `/home/alarm/.config/mpv/input.conf`）：`MBTN_LEFT cycle pause`、
+  `MBTN_LEFT_DBL cycle fullscreen`、`MBTN_RIGHT quit`、滚轮音量与 ±10 s 快进。
+  `bili` 增加 `--input-builtin-dragging=no`，避免按住拖动反复触发暂停。
+- IPC `keypress MBTN_LEFT` / `MBTN_LEFT_DBL` 实测分别切换 `pause` 与
+  `fullscreen`，证明绑定生效。
+- 自动化触摸注入（`xtouch`）在当前横屏下未送达 mpv 窗口：`WAYLAND_DEBUG=1`
+  显示 mpv 已绑定 `wl_touch#41` 但收不到 `wl_touch.down`，且 `mouse-pos` 不动；
+  `penstate.py` 确认 Wacom `PEN=0`（掌托抑制未介入），虚拟 uinput 设备在当前
+  内核/udev 下未在 `/proc/bus/input/devices` 出现。故**真机手指轻点暂停/双击
+  全屏仍待用户验收**，不从注入失败反推真机失效。
+
+**22.3 Firefox 触摸偏好**
+- `policies.json` 显式固化 `dom.w3c_touch_events.enabled=1`、
+  `apz.allow_zooming=true`、`apz.allow_double_tap_zooming=true`（与默认值一致，
+  防止后续配置漂移），保证 Phosh/Wayland 下触摸滚动、双击缩放与长按菜单可用；
+  真机手势体验待用户验收。
 
